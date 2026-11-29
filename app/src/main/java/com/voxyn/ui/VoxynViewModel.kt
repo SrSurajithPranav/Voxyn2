@@ -421,10 +421,12 @@ class VoxynViewModel(
                 isRunning = event !is PipelineEvent.PipelineComplete
                     && event !is PipelineEvent.EngineInterrupted
                     && event !is PipelineEvent.ClarificationRequired
-                    && event !is PipelineEvent.ConfirmationRequired,
+                    && event !is PipelineEvent.ConfirmationRequired
+                    && !(event is PipelineEvent.PhaseFailed && !event.canFallback),
                 currentPhase = when (event) {
                     is PipelineEvent.PhaseStarted -> event.phase
                     is PipelineEvent.PipelineComplete, is PipelineEvent.EngineInterrupted -> null
+                    is PipelineEvent.PhaseFailed -> if (!event.canFallback) null else s.currentPhase
                     else -> s.currentPhase
                 }
             )

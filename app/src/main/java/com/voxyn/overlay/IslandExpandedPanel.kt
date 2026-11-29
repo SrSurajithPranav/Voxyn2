@@ -117,33 +117,32 @@ internal fun IslandExpandedPanel(
                     soundManager = petSoundManager,
                     visible = state.expanded
                 )
-                return@Column
-            }
-            PetInteractiveStage(
-                state = petState,
-                soundManager = petSoundManager,
-                visible = state.expanded,
-                onOpenWardrobe = { activeTab = 1 }
-            )
-            if (state.voiceState == IslandState.STOPPED) {
-                Button(onClick = {
-                    try {
-                        context.startForegroundService(Intent(context, VoiceInputService::class.java).apply { action = VoiceInputService.ACTION_START_LISTENING })
-                    } catch (e: Exception) {
-                        VoxynLogger.e("Could not resume voice service: ${e.message}", tag = "OVERLAY")
-                        android.widget.Toast.makeText(context, "Could not resume listening", android.widget.Toast.LENGTH_SHORT).show()
-                    }
-                }, modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)) { Text("Resume listening") }
             } else {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Listening remains active in the background.", style = MaterialTheme.typography.bodySmall, color = Color.LightGray, modifier = Modifier.weight(1f))
-                    TextButton(onClick = {
-                        runCatching {
-                            context.startService(Intent(context, VoiceInputService::class.java).apply { action = VoiceInputService.ACTION_STOP_LISTENING })
+                PetInteractiveStage(
+                    state = petState,
+                    soundManager = petSoundManager,
+                    visible = state.expanded,
+                    onOpenWardrobe = { activeTab = 1 }
+                )
+                if (state.voiceState == IslandState.STOPPED) {
+                    Button(onClick = {
+                        try {
+                            context.startForegroundService(Intent(context, VoiceInputService::class.java).apply { action = VoiceInputService.ACTION_START_LISTENING })
+                        } catch (e: Exception) {
+                            VoxynLogger.e("Could not resume voice service: ${e.message}", tag = "OVERLAY")
+                            android.widget.Toast.makeText(context, "Could not resume listening", android.widget.Toast.LENGTH_SHORT).show()
                         }
-                    }, modifier = Modifier.defaultMinSize(minHeight = 48.dp)) { Text("Pause") }
+                    }, modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)) { Text("Resume listening") }
+                } else {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Listening remains active in the background.", style = MaterialTheme.typography.bodySmall, color = Color.LightGray, modifier = Modifier.weight(1f))
+                        TextButton(onClick = {
+                            runCatching {
+                                context.startService(Intent(context, VoiceInputService::class.java).apply { action = VoiceInputService.ACTION_STOP_LISTENING })
+                            }
+                        }, modifier = Modifier.defaultMinSize(minHeight = 48.dp)) { Text("Pause") }
+                    }
                 }
-            }
             val currentTranscript = when {
                 state.partialTranscript.isNotBlank() -> "Live: ${state.partialTranscript}"
                 state.verifiedTranscript != null -> state.verifiedTranscript.orEmpty()
@@ -232,10 +231,11 @@ internal fun IslandExpandedPanel(
                     Button(onClick = { scope.launch { todoRepository.delete(item.id) } }) { Text("Delete") }
                 }
             }
-            Button(onClick = {
-                context.startActivity(Intent(context, MainActivity::class.java).apply { flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP })
-            }, modifier = Modifier.fillMaxWidth()) { Text("Open VOXYN") }
-            Spacer(Modifier.height(2.dp))
+                Button(onClick = {
+                    context.startActivity(Intent(context, MainActivity::class.java).apply { flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP })
+                }, modifier = Modifier.fillMaxWidth()) { Text("Open VOXYN") }
+                Spacer(Modifier.height(2.dp))
+            }
         }
     }
 }

@@ -19,6 +19,14 @@ import android.view.WindowManager
 import android.widget.FrameLayout
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.setViewTreeLifecycleOwner
+import androidx.savedstate.SavedStateRegistry
+import androidx.savedstate.SavedStateRegistryController
+import androidx.savedstate.SavedStateRegistryOwner
+import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import android.view.animation.AccelerateDecelerateInterpolator
 import com.voxyn.pet.PetBehaviourEngine
 import com.voxyn.pet.PetCanvasRenderer
@@ -60,11 +68,11 @@ class DynamicIsland(
     private var statusText: String = "VOXYN"
 
     // Dimensions (in px)
-    private val heightPx      = (36 * density).toInt()
-    private val cornerRadiusPx = 18f * density
-    private var currentWidthPx = (120 * density)
-    private val compactHeightPx = (36 * density).toInt()
-    private val compactWidthPx = (120 * density).toInt()
+    private val heightPx      = (40 * density).toInt()
+    private val cornerRadiusPx = 20f * density
+    private var currentWidthPx = (132 * density)
+    private val compactHeightPx = (40 * density).toInt()
+    private val compactWidthPx = (132 * density).toInt()
     private var expanded = false
     private var expandedWidthAnimator: ValueAnimator? = null
     private var expandedHeightAnimator: ValueAnimator? = null
@@ -87,7 +95,7 @@ class DynamicIsland(
         color = Color.parseColor("#00E676")
     }
     private val textPaint = android.text.TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        textSize = 11f * density
+        textSize = 13f * density
         isFakeBoldText = true
         color = Color.parseColor("#00E5FF")
         textAlign = Paint.Align.LEFT
@@ -204,9 +212,13 @@ class DynamicIsland(
         expand()
     }
 
+    private val overlayLifecycleOwner = OverlayLifecycleOwner()
+
     init {
         setWillNotDraw(false)
-        setLayerType(LAYER_TYPE_HARDWARE, null)
+        overlayLifecycleOwner.onCreate()
+        setViewTreeLifecycleOwner(overlayLifecycleOwner)
+        setViewTreeSavedStateRegistryOwner(overlayLifecycleOwner)
         panel = ComposeView(context).apply {
             visibility = GONE
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
@@ -244,10 +256,12 @@ class DynamicIsland(
         stateCollection = null
         expandedWidthAnimator?.cancel()
         expandedHeightAnimator?.cancel()
+        overlayLifecycleOwner.onDestroy()
         super.onDetachedFromWindow()
     }
 
     override fun onAttachedToWindow() {
+        overlayLifecycleOwner.onStart()
         super.onAttachedToWindow()
         val collectionScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         stateCollection = collectionScope
@@ -311,7 +325,7 @@ class DynamicIsland(
                     dotPaint.color  = Color.parseColor("#00E676")
                     bgPaint.color   = Color.parseColor("#F2000000")
                     borderPaint.color = Color.parseColor("#3300E5FF")
-                    animateWidth(120 * density)
+                    animateWidth(132 * density)
                 }
                 IslandState.LISTENING -> {
                     audioLevel = 0f
@@ -549,8 +563,8 @@ class DynamicIsland(
 
         val showPet = surfaceStore.state.value.mascotEnabled && !surfaceStore.state.value.minimalNotch
         if (showPet) {
-            val petCx = 20f * density
-            val petRadius = 11.5f * density
+            val petCx = 21f * density
+            val petRadius = 12.5f * density
             val reactionOverride = petBehaviour.currentReaction()?.first
             val effectivePetState = if (reactionOverride != null) petState.copy(expression = reactionOverride) else petState
 
@@ -564,7 +578,7 @@ class DynamicIsland(
 
             petRenderer.draw(canvas, petCx, cy, petRadius, effectivePetState, petMotion)
 
-            val textStartX = 36f * density
+            val textStartX = 39f * density
             if (currentState == IslandState.SUCCESS || currentState == IslandState.ERROR) {
                 val availableW = (w - textStartX - 10f * density).coerceAtLeast(10f)
                 val textW = textPaint.measureText(statusText)
@@ -803,5 +817,29 @@ class DynamicIsland(
             return true
         }
         return super.dispatchKeyEvent(event)
+    }
+
+    private class OverlayLifecycleOwner : LifecycleOwner, SavedStateRegistryOwner {
+        private val registry = LifecycleRegistry(this)
+        private val savedStateController = SavedStateRegistryController.create(this)
+
+        override val lifecycle: Lifecycle get() = registry
+        override val savedStateRegistry: SavedStateRegistry get() = savedStateController.savedStateRegistry
+
+        fun onCreate() {
+            savedStateController.performRestore(null)
+            registry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
+        }
+
+        fun onStart() {
+            registry.handleLifecycleEvent(Lifecycle.Event.ON_START)
+            registry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+        }
+
+        fun onDestroy() {
+            registry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
+            registry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
+            registry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
+        }
     }
 }

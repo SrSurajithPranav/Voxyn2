@@ -8,6 +8,7 @@
         </intent>
         <!-- WhatsApp presence + wa.me deep links for SEND_WHATSAPP_MESSAGE -->
         <package android:name="com.whatsapp" />
+        <package android:name="com.bt.bms" />
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="https" />
@@ -32,6 +33,7 @@
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.CALL_PHONE" />
+    <uses-permission android:name="android.permission.READ_PHONE_STATE" />
     <uses-permission android:name="android.permission.SEND_SMS" />
     <uses-feature android:name="android.hardware.telephony" android:required="false" />
     <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />

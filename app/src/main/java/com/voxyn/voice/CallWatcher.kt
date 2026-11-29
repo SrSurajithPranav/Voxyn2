@@ -1,12 +1,15 @@
 package com.voxyn.voice
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.os.Build
 import android.telephony.PhoneStateListener
 import android.telephony.TelephonyCallback
 import android.telephony.TelephonyManager
 import androidx.annotation.RequiresApi
+import androidx.core.content.ContextCompat
 import com.voxyn.utils.VoxynLogger
 import java.util.concurrent.Executor
 
@@ -39,6 +42,9 @@ class CallWatcher(
     private val audioManager: AudioManager? =
         context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
 
+    @Volatile
+    private var registered = false
+
     // ─── Legacy listener (API < 31) ───────────────────────────────────────────
 
     @Suppress("DEPRECATION")
@@ -61,31 +67,48 @@ class CallWatcher(
     // ─── Public API ───────────────────────────────────────────────────────────
 
     fun register() {
+        if (registered) return
         if (telephonyManager == null) {
             VoxynLogger.w("TelephonyManager unavailable — call interruption disabled", "CALLWATCHER")
             return
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            telephonyManager.registerTelephonyCallback(
-                MainExecutor(context),
-                modernCallback
-            )
-        } else {
-            @Suppress("DEPRECATION")
-            telephonyManager.listen(legacyListener, PhoneStateListener.LISTEN_CALL_STATE)
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            VoxynLogger.w("READ_PHONE_STATE not granted — cellular call listener skipped", "CALLWATCHER")
+            return
         }
-        VoxynLogger.i("CallWatcher registered (API ${Build.VERSION.SDK_INT})", "CALLWATCHER")
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                telephonyManager.registerTelephonyCallback(
+                    MainExecutor(context),
+                    modernCallback
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                telephonyManager.listen(legacyListener, PhoneStateListener.LISTEN_CALL_STATE)
+            }
+            registered = true
+            VoxynLogger.i("CallWatcher registered (API ${Build.VERSION.SDK_INT})", "CALLWATCHER")
+        } catch (e: SecurityException) {
+            VoxynLogger.w("CallWatcher registration denied by system: ${e.message}", "CALLWATCHER")
+        }
     }
 
     fun unregister() {
-        if (telephonyManager == null) return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            telephonyManager.unregisterTelephonyCallback(modernCallback)
-        } else {
-            @Suppress("DEPRECATION")
-            telephonyManager.listen(legacyListener, PhoneStateListener.LISTEN_NONE)
+        if (!registered || telephonyManager == null) return
+        registered = false
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                telephonyManager.unregisterTelephonyCallback(modernCallback)
+            } else {
+                @Suppress("DEPRECATION")
+                telephonyManager.listen(legacyListener, PhoneStateListener.LISTEN_NONE)
+            }
+            VoxynLogger.i("CallWatcher unregistered", "CALLWATCHER")
+        } catch (e: Exception) {
+            VoxynLogger.w("CallWatcher unregister failed: ${e.message}", "CALLWATCHER")
         }
-        VoxynLogger.i("CallWatcher unregistered", "CALLWATCHER")
     }
 
     // ─── Internal ─────────────────────────────────────────────────────────────

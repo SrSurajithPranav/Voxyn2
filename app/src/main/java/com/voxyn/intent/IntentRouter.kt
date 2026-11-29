@@ -299,13 +299,28 @@ class IntentRouter {
             Regex("how\\s*much\\s*(battery|charge)", RegexOption.IGNORE_CASE)
         )),
 
-        // ─── Navigation ────────────────────────────────────────────────
+        // ─── Navigation & Maps ─────────────────────────────────────────
+        IntentDef("MAPS_DISTANCE", 0.93f, listOf(
+            Regex("^(?:check\\s+|find\\s+|what(?:'s|\\s+is)\\s+(?:the\\s+)?)?distance\\s+(?:between\\s+)?(?:my\\s+location|here|current\\s+location)\\s+(?:and|to)\\s+(.+)$", RegexOption.IGNORE_CASE),
+            Regex("^how\\s+far\\s+is\\s+(.+?)(?:\\s+from\\s+(?:my\\s+location|here))?$", RegexOption.IGNORE_CASE)
+        ), paramExtractors = mapOf("destination" to 1)),
+
+        IntentDef("PLAN_MULTI_STOP", 0.92f, listOf(
+            Regex("^(?:best\\s+order\\s+(?:to\\s+(?:visit|go))?|plan\\s+(?:a\\s+)?route\\s+(?:for|to)|visit\\s+places)\\s+(.+)$", RegexOption.IGNORE_CASE),
+            Regex("^(?:check\\s+)?(?:\\d+\\s+places|places)\\s*[:\\-]?\\s*(.+)$", RegexOption.IGNORE_CASE)
+        ), paramExtractors = mapOf("places" to 1)),
+
         IntentDef("NAVIGATE", 0.91f, listOf(
             Regex("navigate\\s*to\\s*(.+)", RegexOption.IGNORE_CASE),
             Regex("directions?\\s*to\\s*(.+)", RegexOption.IGNORE_CASE),
             Regex("take\\s*me\\s*to\\s*(.+)", RegexOption.IGNORE_CASE),
             Regex("how\\s*do\\s*i\\s*get\\s*to\\s*(.+)", RegexOption.IGNORE_CASE)
         ), paramExtractors = mapOf("destination" to 1)),
+
+        IntentDef("BOOK_MOVIE", 0.91f, listOf(
+            Regex("^book\\s+(?:a\\s+)?(?:movie|ticket|tickets)(?:\\s+(?:(?:for|to)\\s+)?(.+))?$", RegexOption.IGNORE_CASE),
+            Regex("^book\\s+(.+?)\\s+(?:movie|tickets?)$", RegexOption.IGNORE_CASE)
+        ), paramExtractors = mapOf("movie" to 1)),
 
         // ─── Mode System ───────────────────────────────────────────────
         IntentDef("MODE_ACTIVATE", 0.95f, listOf(
@@ -356,8 +371,13 @@ class IntentRouter {
         // ─── Call ──────────────────────────────────────────────────────
         IntentDef("CALL_CONTACT", 0.90f, listOf(
             Regex("^call\\s+(.+)$", RegexOption.IGNORE_CASE),
-            Regex("^(phone|ring|dial)\\s+(.+)$", RegexOption.IGNORE_CASE)
+            Regex("^(?:phone|ring|dial)\\s+(.+)$", RegexOption.IGNORE_CASE)
         ), paramExtractors = mapOf("contact" to 1)),
+
+        // ─── Google Web Search ("check <anything>") ────────────────────
+        IntentDef("GOOGLE_SEARCH", 0.89f, listOf(
+            Regex("^(?:check|google|search(?:\\s+on\\s+google)?|look\\s+up(?:\\s+on\\s+google)?)\\s+(.+)$", RegexOption.IGNORE_CASE)
+        ), paramExtractors = mapOf("query" to 1)),
 
         // ─── Conversational ─────────────────────────────────────────────
         IntentDef("GREETING", 0.95f, listOf(

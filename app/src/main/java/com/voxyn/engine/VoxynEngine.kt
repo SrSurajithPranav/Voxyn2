@@ -346,8 +346,14 @@ class VoxynEngine(
         } else {
             friendlySuccess(intent.action, intent.params, outcome)
         }
-        setOverlay("SPEAKING", speech)
-        tts.speakAndWait(speech)
+        val appSwitchingAction = intent.action in APP_SWITCHING_ACTIONS
+        if (appSwitchingAction) {
+            tts.speak(speech)
+            delay(800L)
+        } else {
+            setOverlay("SPEAKING", speech)
+            tts.speakAndWait(speech)
+        }
         conversationSession.updateLastTurn(intent.action, speech)
 
         phase(PipelinePhase.LEARN) { learn(intent, outcome) }
@@ -1122,6 +1128,10 @@ class VoxynEngine(
             "SET_ALARM"            -> "Alarm set"
             "SET_TIMER"            -> "Timer's running"
             "NAVIGATE"             -> "Navigation started"
+            "GOOGLE_SEARCH"        -> "Searching Google for ${params["query"] ?: "that"}"
+            "MAPS_DISTANCE"        -> "Checking distance in Maps"
+            "PLAN_MULTI_STOP"      -> "Opened your multi-stop route in Maps"
+            "BOOK_MOVIE"           -> "Opened movie booking"
             "SCREENSHOT"           -> "Got it"
             "PLAY_MUSIC"           -> "Playing"
             "PAUSE_MUSIC"          -> "Paused"
@@ -1183,6 +1193,11 @@ class VoxynEngine(
             "DELETE_FILE", "FACTORY_RESET"
         )
         private val CONTACT_INTENTS = setOf("CALL_CONTACT", "SEND_MESSAGE", "SEND_WHATSAPP_MESSAGE")
+        private val APP_SWITCHING_ACTIONS = setOf(
+            "OPEN_APP", "NAVIGATE", "GOOGLE_SEARCH", "MAPS_DISTANCE",
+            "PLAN_MULTI_STOP", "BOOK_MOVIE", "CALL_CONTACT",
+            "SEND_MESSAGE", "SEND_WHATSAPP_MESSAGE"
+        )
         private val SEND_INTENTS = setOf("SEND_MESSAGE", "SEND_WHATSAPP_MESSAGE")
         private val YES_VARIANTS = setOf(
             "yes", "yeah", "yep", "yup", "sure", "okay", "ok", "okie",
