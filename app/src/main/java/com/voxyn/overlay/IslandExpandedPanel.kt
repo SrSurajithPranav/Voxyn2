@@ -34,19 +34,43 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.runtime.LaunchedEffect
 import com.voxyn.MainActivity
+import com.voxyn.pet.PetInteractiveStage
+import com.voxyn.pet.PetPreferencesRepository
+import com.voxyn.pet.PetSoundManager
+import com.voxyn.pet.PetStateBridge
+import com.voxyn.pet.PetWardrobeAndSettingsPanel
 import com.voxyn.utils.VoxynLogger
 import com.voxyn.voice.VoiceInputService
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun IslandExpandedPanel(store: IslandSurfaceStore, todoRepository: IslandTodoRepository, mediaRepository: IslandMediaRepository, activityRepository: IslandActivityRepository, onCollapse: () -> Unit, onShortcut: (String) -> Unit) {
+internal fun IslandExpandedPanel(
+    store: IslandSurfaceStore,
+    todoRepository: IslandTodoRepository,
+    mediaRepository: IslandMediaRepository,
+    activityRepository: IslandActivityRepository,
+    petStateBridge: PetStateBridge,
+    petPreferencesRepository: PetPreferencesRepository,
+    petSoundManager: PetSoundManager,
+    requestedTab: Int = 0,
+    onCollapse: () -> Unit,
+    onShortcut: (String) -> Unit
+) {
     val state by store.state.collectAsState()
+    val petState by petStateBridge.state.collectAsState()
     val todos by todoRepository.items.collectAsState()
     val media by mediaRepository.state.collectAsState()
     val activities by activityRepository.activities.collectAsState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var activeTab by remember { mutableStateOf(requestedTab) }
+    LaunchedEffect(requestedTab, state.expanded) {
+        if (state.expanded) activeTab = requestedTab
+    }
     var todoDraft by remember { mutableStateOf("") }
     var reminderTitle by remember { mutableStateOf("") }
     var reminderMinutes by remember { mutableStateOf("5") }
@@ -66,8 +90,41 @@ internal fun IslandExpandedPanel(store: IslandSurfaceStore, todoRepository: Isla
                     Text("VOXYN", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = Color(0xFF80DEEA))
                     Text(state.label, style = MaterialTheme.typography.bodyMedium)
                 }
-                Button(onClick = onCollapse) { Text("Close") }
+                Button(onClick = onCollapse, modifier = Modifier.defaultMinSize(minHeight = 48.dp)) { Text("Close") }
             }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = { activeTab = 0 },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (activeTab == 0) Color(0xFF00ACC1) else Color(0xFF151E28),
+                        contentColor = Color.White
+                    ),
+                    modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+                ) { Text("Assistant") }
+                Button(
+                    onClick = { activeTab = 1 },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (activeTab == 1) Color(0xFF00ACC1) else Color(0xFF151E28),
+                        contentColor = Color.White
+                    ),
+                    modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+                ) { Text("Companion") }
+            }
+            if (activeTab == 1) {
+                PetWardrobeAndSettingsPanel(
+                    state = petState,
+                    preferencesRepository = petPreferencesRepository,
+                    soundManager = petSoundManager,
+                    visible = state.expanded
+                )
+                return@Column
+            }
+            PetInteractiveStage(
+                state = petState,
+                soundManager = petSoundManager,
+                visible = state.expanded,
+                onOpenWardrobe = { activeTab = 1 }
+            )
             if (state.voiceState == IslandState.STOPPED) {
                 Button(onClick = {
                     try {
@@ -76,9 +133,16 @@ internal fun IslandExpandedPanel(store: IslandSurfaceStore, todoRepository: Isla
                         VoxynLogger.e("Could not resume voice service: ${e.message}", tag = "OVERLAY")
                         android.widget.Toast.makeText(context, "Could not resume listening", android.widget.Toast.LENGTH_SHORT).show()
                     }
-                }) { Text("Resume listening") }
+                }, modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)) { Text("Resume listening") }
             } else {
-                Text("Listening remains active in the background. Hold the island to pause.", style = MaterialTheme.typography.bodySmall, color = Color.LightGray)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Listening remains active in the background.", style = MaterialTheme.typography.bodySmall, color = Color.LightGray, modifier = Modifier.weight(1f))
+                    TextButton(onClick = {
+                        runCatching {
+                            context.startService(Intent(context, VoiceInputService::class.java).apply { action = VoiceInputService.ACTION_STOP_LISTENING })
+                        }
+                    }, modifier = Modifier.defaultMinSize(minHeight = 48.dp)) { Text("Pause") }
+                }
             }
             val currentTranscript = when {
                 state.partialTranscript.isNotBlank() -> "Live: ${state.partialTranscript}"

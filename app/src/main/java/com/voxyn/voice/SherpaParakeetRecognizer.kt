@@ -1,10 +1,13 @@
 package com.voxyn.voice
 
 import android.content.Context
+import android.Manifest
+import android.content.pm.PackageManager
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.SystemClock
+import androidx.core.content.ContextCompat
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.SileroVadModelConfig
 import com.k2fsa.sherpa.onnx.Vad
@@ -17,6 +20,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * SherpaParakeetRecognizer — command STT via sherpa-onnx + NVIDIA
@@ -52,18 +56,20 @@ class SherpaParakeetRecognizer(
         private set
 
     private var listener: SpeechRecognizerEngine.Listener? = null
-    private var job: Job? = null
+    @Volatile private var job: Job? = null
     private var scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private var audioRecord: AudioRecord? = null
+    @Volatile private var audioRecord: AudioRecord? = null
+    private val audioRecordLock = Any()
     private var vad: Vad? = null
 
     override fun start(listener: SpeechRecognizerEngine.Listener): Boolean {
-        if (isRunning) return true
+        if (isRunning || audioRecord != null || job?.isCompleted == false) return false
         this.listener = listener
         isRunning = true
         job = scope.launch {
             // The ~650 MB model load is heavy; never block the caller (main thread).
             val recognizer = modelManager.getRecognizer()
+            if (!isRunning || !isActive) return@launch
             if (recognizer == null) {
                 VoxynLogger.e("ASR model unavailable", tag = "ASR")
                 this@SherpaParakeetRecognizer.listener?.onError("ASR model unavailable")
@@ -78,11 +84,17 @@ class SherpaParakeetRecognizer(
     override fun stop() {
         isRunning = false
         job?.cancel()
-        job = null
         releaseAudioRecord()
         try { vad?.release() } catch (_: Exception) {}
         vad = null
         listener = null
+    }
+
+    override suspend fun stopAndAwait(timeoutMs: Long): Boolean {
+        val worker = job
+        stop()
+        val workerStopped = worker == null || withTimeoutOrNull(timeoutMs) { worker.join(); true } == true
+        return workerStopped && audioRecord == null
     }
 
     /** Audio session for optional effects managed by the owning voice service. */
@@ -103,7 +115,13 @@ class SherpaParakeetRecognizer(
         }
         audioRecord = record
         try {
-            record.startRecording()
+            synchronized(audioRecordLock) {
+                if (!isRunning || !isActive) return
+                if (!ProcessMicrophoneLease.acquire(record)) {
+                    throw IllegalStateException("Another recognizer still owns the microphone")
+                }
+                record.startRecording()
+            }
 
             VoxynLogger.i("ASR: command capture started", "ASR")
             val startTime = SystemClock.elapsedRealtime()
@@ -208,6 +226,9 @@ class SherpaParakeetRecognizer(
     }.getOrNull()
 
     private fun createAudioRecord(): AudioRecord? = runCatching {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            throw SecurityException("RECORD_AUDIO permission is not granted")
+        }
         val bufferSize = AudioRecord.getMinBufferSize(
             SAMPLE_RATE,
             AudioFormat.CHANNEL_IN_MONO,
@@ -244,9 +265,21 @@ class SherpaParakeetRecognizer(
         VoxynLogger.e("ASR: AudioRecord init failed: ${it.message}", tag = "ASR")
     }.getOrNull()
 
-    private fun releaseAudioRecord() {
-        try { audioRecord?.stop() } catch (_: Exception) {}
-        try { audioRecord?.release() } catch (_: Exception) {}
-        audioRecord = null
+    private fun releaseAudioRecord(): Boolean = synchronized(audioRecordLock) {
+        val record = audioRecord ?: return@synchronized true
+        try {
+            if (record.recordingState == AudioRecord.RECORDSTATE_RECORDING) record.stop()
+        } catch (e: Exception) {
+            VoxynLogger.w("ASR: AudioRecord stop failed during release: ${e.message}", "ASR")
+        }
+        try {
+            record.release()
+            ProcessMicrophoneLease.release(record)
+            if (audioRecord === record) audioRecord = null
+            true
+        } catch (e: Exception) {
+            VoxynLogger.e("ASR: AudioRecord release failed; microphone ownership is unconfirmed: ${e.message}", tag = "ASR")
+            false
+        }
     }
 }

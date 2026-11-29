@@ -10,7 +10,6 @@ import com.voxyn.overlay.OverlayService
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
@@ -42,21 +41,29 @@ data class VoiceOption(
     val profileId: String? = null
 )
 
+enum class TtsSpeakResult { COMPLETED, CANCELLED, ERROR }
+
 /**
  * TextToSpeechManager — robust TTS playback with reliable completion callbacks,
  * single-speaker enforcement, voice cloning parameter replication, and selection
  * among built-in presets and custom enrolled friend/owner voices.
  */
-class TextToSpeechManager(context: Context) {
+class TextToSpeechManager(context: Context, private val diagnostics: VoiceDiagnosticsManager? = null) {
+
+    internal enum class InitializationState { INITIALIZING, READY, FAILED, SHUTDOWN }
+    private val state = AtomicReference(InitializationState.INITIALIZING)
+    private val stateLock = Any()
+    private val engineRef = AtomicReference<TextToSpeech?>(null)
+    private val watchdogOwnership = TtsWatchdogOwnership()
 
     private var tts: TextToSpeech? = null
-    @Volatile private var isReady = false
     private var pendingSpeech: String? = null
-    private var pendingCallback: (() -> Unit)? = null
+    private var pendingCallback: ((TtsSpeakResult) -> Unit)? = null
+    private var watchdog: Runnable? = null
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private val isCurrentlySpeaking = AtomicBoolean(false)
-    private val callbacks = ConcurrentHashMap<String, () -> Unit>()
+    private val requestLedger = TtsRequestLedger()
     private val utteranceSequence = AtomicLong()
     private val activeUtteranceId = AtomicReference<String?>(null)
     @Volatile private var currentVoiceChoice: VoiceChoice = VoiceChoice.SYSTEM_DEFAULT
@@ -69,12 +76,23 @@ class TextToSpeechManager(context: Context) {
     )
 
     init {
-        tts = TextToSpeech(context) { status ->
+        val engine = TextToSpeech(context) { status -> mainHandler.post { onInitializationResult(status) } }
+        engineRef.set(engine)
+        tts = engine
+    }
+
+    private fun onInitializationResult(status: Int) {
+        synchronized(stateLock) {
+            if (state.get() != InitializationState.INITIALIZING) {
+                VoxynLogger.w("Ignoring late TTS initialization callback in ${state.get()}", "TTS")
+                return@synchronized
+            }
             if (status == TextToSpeech.SUCCESS) {
+                tts = engineRef.get()
                 tts?.language = Locale.US
                 applyVoiceSettings(activeVoiceOption.pitch, activeVoiceOption.speechRate, activeVoiceOption.timbre)
                 setupProgressListener()
-                isReady = true
+                state.set(transitionTtsState(state.get(), TtsInitEvent.READY))
                 VoxynLogger.i("TTS ready (voice: ${activeVoiceOption.displayName})", "TTS")
                 pendingSpeech?.let { text ->
                     val cb = pendingCallback
@@ -84,10 +102,16 @@ class TextToSpeechManager(context: Context) {
                 }
             } else {
                 VoxynLogger.e("TTS init failed: $status", tag = "TTS")
-                completeCallbacks()
+                diagnostics?.recordFailure("TTS initialization failed: status=$status")
+                state.set(transitionTtsState(state.get(), TtsInitEvent.FAILED))
+                pendingSpeech = null
+                pendingCallback?.let { callback -> mainHandler.post { callback(TtsSpeakResult.ERROR) } }
+                pendingCallback = null
+                completeCallbacks(TtsSpeakResult.ERROR)
             }
         }
     }
+
 
     fun getAvailableVoices(): List<VoiceChoice> = VoiceChoice.values().toList()
 
@@ -164,56 +188,56 @@ class TextToSpeechManager(context: Context) {
             }
 
             override fun onDone(utteranceId: String?) {
-                if (utteranceId != activeUtteranceId.get()) return
-                activeUtteranceId.set(null)
+                if (utteranceId == null || !activeUtteranceId.compareAndSet(utteranceId, null)) return
+                cancelWatchdog()
+                watchdogOwnership.cancel(utteranceId)
                 isCurrentlySpeaking.set(false)
                 OverlayService.instance?.setSpeechActive(false)
                 VoxynLogger.d("TTS completed: $utteranceId", "TTS")
-                if (utteranceId != null) {
-                    val cb = callbacks.remove(utteranceId)
-                    cb?.let { mainHandler.post(it) }
-                }
+                resolveRequest(utteranceId, TtsSpeakResult.COMPLETED)
             }
 
             @Deprecated("Deprecated in Java")
             override fun onError(utteranceId: String?) {
-                if (utteranceId != activeUtteranceId.get()) return
-                activeUtteranceId.set(null)
-                isCurrentlySpeaking.set(false)
-                OverlayService.instance?.setSpeechActive(false)
-                VoxynLogger.w("TTS error on: $utteranceId", "TTS")
-                if (utteranceId != null) {
-                    val cb = callbacks.remove(utteranceId)
-                    cb?.let { mainHandler.post(it) }
-                }
+                if (utteranceId != null) onUtteranceError(utteranceId, "unspecified")
             }
 
             override fun onError(utteranceId: String?, errorCode: Int) {
-                if (utteranceId != activeUtteranceId.get()) return
-                activeUtteranceId.set(null)
-                isCurrentlySpeaking.set(false)
-                OverlayService.instance?.setSpeechActive(false)
-                VoxynLogger.w("TTS error ($errorCode) on: $utteranceId", "TTS")
-                if (utteranceId != null) {
-                    val cb = callbacks.remove(utteranceId)
-                    cb?.let { mainHandler.post(it) }
-                }
+                if (utteranceId != null) onUtteranceError(utteranceId, "code=$errorCode")
             }
         })
     }
 
     fun speak(text: String, onComplete: (() -> Unit)? = null) {
+        speakRequest(text, onComplete?.let { callback -> { _: TtsSpeakResult -> callback() } })
+    }
+
+    fun speakWithResult(text: String, onComplete: (TtsSpeakResult) -> Unit) {
+        speakRequest(text, onComplete)
+    }
+
+    private fun speakRequest(text: String, onComplete: ((TtsSpeakResult) -> Unit)?) {
         if (text.isBlank()) {
-            onComplete?.invoke()
+            onComplete?.invoke(TtsSpeakResult.COMPLETED)
             return
         }
-        if (!isReady) {
+        synchronized(stateLock) {
+        when (ttsRequestMode(state.get())) {
+        TtsRequestMode.REJECT -> {
+            VoxynLogger.w("Rejecting TTS request: initialization state ${state.get()}", "TTS")
+            onComplete?.let { callback -> mainHandler.post { callback(TtsSpeakResult.ERROR) } }
+            return
+        }
+        TtsRequestMode.QUEUE -> {
+            pendingCallback?.let { callback -> mainHandler.post { callback(TtsSpeakResult.CANCELLED) } }
             pendingSpeech = text
             pendingCallback = onComplete
             VoxynLogger.d("TTS not ready; response queued", "TTS")
             return
         }
-        speakNow(text, onComplete)
+        TtsRequestMode.START -> speakNow(text, onComplete)
+        }
+        }
     }
 
     suspend fun speakAndWait(text: String) {
@@ -230,26 +254,42 @@ class TextToSpeechManager(context: Context) {
         }
     }
 
-    private fun speakNow(text: String, onComplete: (() -> Unit)?) {
+    private fun speakNow(text: String, onComplete: ((TtsSpeakResult) -> Unit)?) {
         // QUEUE_FLUSH alone is not enough to make stale completion callbacks safe.
         // Complete any replaced request so speakAndWait callers cannot hang.
-        tts?.stop()
+        cancelWatchdog()
+        try { tts?.stop() } catch (e: Exception) { VoxynLogger.w("TTS replacement stop failed: ${e.message}", "TTS") }
         activeUtteranceId.set(null)
         isCurrentlySpeaking.set(false)
         OverlayService.instance?.setSpeechActive(false)
-        completeCallbacks()
+        completeCallbacks(TtsSpeakResult.CANCELLED)
         val utteranceId = "voxyn_${utteranceSequence.incrementAndGet()}"
         activeUtteranceId.set(utteranceId)
         if (onComplete != null) {
-            callbacks[utteranceId] = onComplete
+            requestLedger.register(utteranceId) { result -> mainHandler.post { onComplete(result) } }
         }
         val cleanText = sanitizeForSpeech(text)
         if (cleanText.isBlank()) {
-            onComplete?.invoke()
+            activeUtteranceId.compareAndSet(utteranceId, null)
+            resolveRequest(utteranceId, TtsSpeakResult.COMPLETED)
             return
         }
         VoxynLogger.i("TTS: \"$cleanText\"", "TTS")
-        tts?.speak(cleanText, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+        val watchdogTask = Runnable { onUtteranceTimeout(utteranceId) }
+        watchdogOwnership.arm(utteranceId)
+        watchdog = watchdogTask
+        mainHandler.postDelayed(watchdogTask, ACTIVE_UTTERANCE_TIMEOUT_MS)
+        try {
+            val engine = tts
+            if (engine == null) {
+                onUtteranceError(utteranceId, "TTS engine unavailable during enqueue")
+                return
+            }
+            val result = engine.speak(cleanText, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+            if (result == TextToSpeech.ERROR) onUtteranceError(utteranceId, "platform rejected utterance")
+        } catch (e: Exception) {
+            onUtteranceError(utteranceId, "platform enqueue threw: ${e.message}")
+        }
     }
 
     private fun sanitizeForSpeech(raw: String): String {
@@ -272,29 +312,70 @@ class TextToSpeechManager(context: Context) {
     fun isSpeaking(): Boolean = isCurrentlySpeaking.get() || (tts?.isSpeaking == true)
 
     fun stop() {
-        completeCallbacks()
+        synchronized(stateLock) {
+        cancelWatchdog()
+        completeCallbacks(TtsSpeakResult.CANCELLED)
         activeUtteranceId.set(null)
         isCurrentlySpeaking.set(false)
         OverlayService.instance?.setSpeechActive(false)
-        tts?.stop()
+        try { tts?.stop() } catch (e: Exception) {
+            VoxynLogger.w("TTS stop failed: ${e.message}", "TTS")
+            diagnostics?.recordEvent("TTS stop failed: ${e.message}")
+        }
+        }
     }
 
     fun shutdown() {
+        synchronized(stateLock) {
+            if (state.get() == InitializationState.SHUTDOWN) return
+            state.set(transitionTtsState(state.get(), TtsInitEvent.SHUTDOWN))
+            pendingSpeech = null
+            pendingCallback?.let { callback -> mainHandler.post { callback(TtsSpeakResult.CANCELLED) } }
+            pendingCallback = null
+        }
         stop()
         tts?.shutdown()
         tts = null
-        isReady = false
-        pendingSpeech = null
-        pendingCallback = null
     }
 
-    private fun completeCallbacks() {
-        val pending = callbacks.values.toList()
-        callbacks.clear()
-        pending.forEach { callback -> mainHandler.post(callback) }
+    private fun onUtteranceError(id: String, reason: String) {
+        if (!activeUtteranceId.compareAndSet(id, null)) return
+        cancelWatchdog()
+        isCurrentlySpeaking.set(false)
+        OverlayService.instance?.setSpeechActive(false)
+        VoxynLogger.w("TTS utterance error ($reason): $id", "TTS")
+        resolveRequest(id, TtsSpeakResult.ERROR)
+    }
+
+    private fun onUtteranceTimeout(id: String) {
+        if (!watchdogOwnership.claimTimeout(id) || !activeUtteranceId.compareAndSet(id, null)) return
+        watchdog = null
+        isCurrentlySpeaking.set(false)
+        OverlayService.instance?.setSpeechActive(false)
+        VoxynLogger.w("TTS timeout; stopping stuck utterance $id", "TTS")
+        diagnostics?.recordFailure("TTS utterance timeout: $id")
+        try { tts?.stop() } catch (e: Exception) { VoxynLogger.w("TTS timeout recovery stop failed: ${e.message}", "TTS") }
+        diagnostics?.recordEvent("TTS timeout recovery stop issued for $id")
+        resolveRequest(id, TtsSpeakResult.ERROR)
+    }
+
+    private fun cancelWatchdog() {
+        watchdog?.let(mainHandler::removeCallbacks)
+        watchdog = null
+        watchdogOwnership.cancel()
+    }
+
+    private fun completeCallbacks(result: TtsSpeakResult) {
+        requestLedger.resolveAll(result)
+    }
+
+    private fun resolveRequest(id: String, result: TtsSpeakResult) {
+        requestLedger.resolve(id, result)
     }
 
     private companion object {
         const val SPEECH_COMPLETION_TIMEOUT_MS = 30_000L
+        // Conservative cap for long spoken responses; callbacks remain authoritative.
+        const val ACTIVE_UTTERANCE_TIMEOUT_MS = 60_000L
     }
 }

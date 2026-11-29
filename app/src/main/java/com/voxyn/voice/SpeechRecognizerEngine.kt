@@ -25,6 +25,14 @@ interface SpeechRecognizerEngine {
     /** Stops capture immediately. Safe to call when not running. */
     fun stop()
 
+    /** Stops capture and reports whether the worker has relinquished the microphone. */
+    @Suppress("UNUSED_PARAMETER")
+    suspend fun stopAndAwait(timeoutMs: Long): Boolean {
+        stop()
+        // A plain stop() implementation cannot prove its capture worker released the mic.
+        return false
+    }
+
     interface Listener {
         /** First speech frame was detected (only engines with VAD report this). */
         fun onSpeechDetected()

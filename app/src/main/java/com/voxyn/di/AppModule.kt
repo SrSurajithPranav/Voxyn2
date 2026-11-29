@@ -35,6 +35,10 @@ import com.voxyn.overlay.IslandTodoRepository
 import com.voxyn.overlay.IslandMediaRepository
 import com.voxyn.overlay.IslandActivityRepository
 import com.voxyn.overlay.AndroidIslandActivityAlarmScheduler
+import com.voxyn.pet.PetPreferencesRepository
+import com.voxyn.pet.PetSoundManager
+import com.voxyn.pet.PetStateBridge
+import android.animation.ValueAnimator
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.preferencesDataStoreFile
 import com.voxyn.perception.AppNameResolver
@@ -76,6 +80,20 @@ val appModule = module {
     single { IslandMediaRepository() }
     single(named("islandActivityPreferences")) { PreferenceDataStoreFactory.create(scope = get(), produceFile = { androidContext().preferencesDataStoreFile("voxyn_island_activities") }) }
     single { IslandActivityRepository(get(named("islandActivityPreferences")), get(), AndroidIslandActivityAlarmScheduler(androidContext())) }
+    single(named("petPreferences")) { PreferenceDataStoreFactory.create(scope = get(), produceFile = { androidContext().preferencesDataStoreFile("voxyn_pet") }) }
+    single { PetPreferencesRepository(get(named("petPreferences")), get()) }
+    single { PetSoundManager(androidContext(), get()) }
+    single {
+        PetStateBridge(
+            surfaceStore = get(),
+            mediaRepository = get(),
+            activityRepository = get(),
+            preferencesRepository = get(),
+            scope = get(),
+            context = androidContext(),
+            systemReduceMotionProvider = { !ValueAnimator.areAnimatorsEnabled() }
+        )
+    }
     single { MemoryRepository(androidContext()) }
     single { ContextEngine(androidContext()) }
 
@@ -94,7 +112,7 @@ val appModule = module {
     // ─── Voice & TTS ───────────────────────────────────────────────────────────
     single { VoiceDiagnosticsManager() }
     single { VoiceSessionCoordinator(get(), get()) }
-    single { TextToSpeechManager(androidContext()) }
+    single { TextToSpeechManager(androidContext(), get()) }
     single { ConversationSession() }
     single { VoskModelProvider(androidContext()) }
     single { ParakeetModelManager(androidContext()) }

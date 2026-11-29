@@ -1,8 +1,11 @@
 package com.voxyn.voice
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import androidx.core.content.ContextCompat
 import com.voxyn.apps.AppCatalog
 import com.voxyn.utils.VoxynLogger
 import kotlinx.coroutines.CoroutineScope
@@ -12,6 +15,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import org.vosk.Recognizer
@@ -77,12 +81,13 @@ class VoskCommandRecognizer(
         private set
 
     private var listener: SpeechRecognizerEngine.Listener? = null
-    private var job: Job? = null
+    @Volatile private var job: Job? = null
     private var scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private var audioRecord: AudioRecord? = null
+    @Volatile private var audioRecord: AudioRecord? = null
+    private val audioRecordLock = Any()
 
     override fun start(listener: SpeechRecognizerEngine.Listener): Boolean {
-        if (isRunning) return true
+        if (isRunning || audioRecord != null || job?.isCompleted == false) return false
         val model = modelProvider.getModel()
         if (model == null) {
             VoxynLogger.e("ASR: Vosk fallback model unavailable", tag = "ASR")
@@ -97,9 +102,15 @@ class VoskCommandRecognizer(
     override fun stop() {
         isRunning = false
         job?.cancel()
-        job = null
         releaseAudioRecord()
         listener = null
+    }
+
+    override suspend fun stopAndAwait(timeoutMs: Long): Boolean {
+        val worker = job
+        stop()
+        val workerStopped = worker == null || withTimeoutOrNull(timeoutMs) { worker.join(); true } == true
+        return workerStopped && audioRecord == null
     }
 
     /** Audio session for optional effects managed by the owning voice service. */
@@ -117,7 +128,13 @@ class VoskCommandRecognizer(
         try {
             val activeRecognizer = Recognizer(model, SAMPLE_RATE.toFloat(), buildCommandGrammar())
             recognizer = activeRecognizer
-            record.startRecording()
+            synchronized(audioRecordLock) {
+                if (!isRunning || !isActive) return
+                if (!ProcessMicrophoneLease.acquire(record)) {
+                    throw IllegalStateException("Another recognizer still owns the microphone")
+                }
+                record.startRecording()
+            }
 
         VoxynLogger.i("ASR: Vosk fallback capture started (8s silence timeout)", "ASR")
         val startTime = System.currentTimeMillis()
@@ -238,6 +255,9 @@ class VoskCommandRecognizer(
     }
 
     private fun createAudioRecord(): AudioRecord? = runCatching {
+        if (ContextCompat.checkSelfPermission(modelProvider.permissionContext, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            throw SecurityException("RECORD_AUDIO permission is not granted")
+        }
         val bufferSize = AudioRecord.getMinBufferSize(
             SAMPLE_RATE,
             AudioFormat.CHANNEL_IN_MONO,
@@ -274,9 +294,21 @@ class VoskCommandRecognizer(
         VoxynLogger.e("ASR: AudioRecord init failed: ${it.message}", tag = "ASR")
     }.getOrNull()
 
-    private fun releaseAudioRecord() {
-        try { audioRecord?.stop() } catch (_: Exception) {}
-        try { audioRecord?.release() } catch (_: Exception) {}
-        audioRecord = null
+    private fun releaseAudioRecord(): Boolean = synchronized(audioRecordLock) {
+        val record = audioRecord ?: return@synchronized true
+        try {
+            if (record.recordingState == AudioRecord.RECORDSTATE_RECORDING) record.stop()
+        } catch (e: Exception) {
+            VoxynLogger.w("ASR: AudioRecord stop failed during release: ${e.message}", "ASR")
+        }
+        try {
+            record.release()
+            ProcessMicrophoneLease.release(record)
+            if (audioRecord === record) audioRecord = null
+            true
+        } catch (e: Exception) {
+            VoxynLogger.e("ASR: AudioRecord release failed; microphone ownership is unconfirmed: ${e.message}", tag = "ASR")
+            false
+        }
     }
 }

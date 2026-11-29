@@ -1,6 +1,9 @@
 package com.voxyn.voice
 
 import android.content.Context
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
 import com.voxyn.utils.VoxynLogger
 import org.vosk.Model
 import java.io.File
@@ -14,6 +17,11 @@ import java.io.FileOutputStream
  * "model-en-us/uuid".
  */
 class VoskModelProvider(private val context: Context) {
+
+    internal val permissionContext: Context get() = context
+
+    fun hasRecordAudioPermission(): Boolean =
+        ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
     companion object {
         private const val ASSET_DIR = "model-en-us"

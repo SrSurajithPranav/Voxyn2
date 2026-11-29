@@ -1,3 +1,17 @@
 <resources>
     <string name="app_name">VOXYN</string>
+    <string name="pet_bubble_listening">I\'m listening.</string>
+    <string name="pet_bubble_thinking">One sec...</string>
+    <string name="pet_bubble_executing">On it!</string>
+    <string name="pet_bubble_success">Done!</string>
+    <string name="pet_bubble_error">Oops, that didn\'t work.</string>
+    <string name="pet_bubble_error_soft">Let\'s try that again.</string>
+    <string name="pet_bubble_recovering">Catching my breath...</string>
+    <string name="pet_bubble_confirm">Just checking!</string>
+    <string name="pet_bubble_paused">Resting...</string>
+    <string name="pet_bubble_poke">Hey!</string>
+    <string name="pet_bubble_happy">Need anything?</string>
+    <string name="pet_bubble_playful">Let\'s go!</string>
+    <string name="pet_bubble_timer">Time\'s up!</string>
+    <string name="pet_widget_description">VOXYN companion mood and listening status</string>
 </resources>

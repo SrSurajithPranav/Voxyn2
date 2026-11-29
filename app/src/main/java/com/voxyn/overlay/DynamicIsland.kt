@@ -20,6 +20,15 @@ import android.widget.FrameLayout
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import android.view.animation.AccelerateDecelerateInterpolator
+import com.voxyn.pet.PetBehaviourEngine
+import com.voxyn.pet.PetCanvasRenderer
+import com.voxyn.pet.PetInteractionType
+import com.voxyn.pet.PetMotionSnapshot
+import com.voxyn.pet.PetPreferencesRepository
+import com.voxyn.pet.PetPresentationState
+import com.voxyn.pet.PetSoundEffect
+import com.voxyn.pet.PetSoundManager
+import com.voxyn.pet.PetStateBridge
 import com.voxyn.utils.VoxynLogger
 import com.voxyn.voice.VoiceInputService
 import kotlinx.coroutines.CoroutineScope
@@ -39,6 +48,9 @@ class DynamicIsland(
     private val todoRepository: IslandTodoRepository,
     private val mediaRepository: IslandMediaRepository,
     private val activityRepository: IslandActivityRepository,
+    private val petStateBridge: PetStateBridge,
+    private val petPreferencesRepository: PetPreferencesRepository,
+    private val petSoundManager: PetSoundManager,
     private val onShortcut: (String) -> Unit
 ) : FrameLayout(context) {
 
@@ -106,6 +118,14 @@ class DynamicIsland(
     private val avatarMouthRect = RectF()
     private val avatarBodyRect = RectF()
 
+    // Pet rendering & compact behaviour
+    private val petRenderer = PetCanvasRenderer()
+    private val petBehaviour = PetBehaviourEngine()
+    private var petState: PetPresentationState = petStateBridge.state.value
+    private var petMotion: PetMotionSnapshot = PetMotionSnapshot()
+    private var lastPetTickMs: Long = 0L
+    private var requestedExpandedTab: Int = 0
+
     // Animation state
     private var spinnerAngle   = 0f
     private var audioLevel = 0f
@@ -117,18 +137,37 @@ class DynamicIsland(
     private var transientStateRunnable: Runnable? = null
     private val handler        = Handler(Looper.getMainLooper())
     private val animationsAllowed: Boolean
-        get() = ValueAnimator.areAnimatorsEnabled()
+        get() = ValueAnimator.areAnimatorsEnabled() && petState.canAnimate
 
     private val animationRunnable = object : Runnable {
         override fun run() {
+            if (!isShown || expanded || !animationsAllowed) {
+                lastPetTickMs = 0L
+                return
+            }
+            val now = android.os.SystemClock.uptimeMillis()
+            val deltaMs = if (lastPetTickMs == 0L) 33L else (now - lastPetTickMs).coerceIn(16L, 120L)
+            lastPetTickMs = now
+
             val animateOrb = currentState == IslandState.PROCESSING || currentState == IslandState.PLANNING
             val animateAvatar = currentState == IslandState.SPEAKING && speechActive
-            if (!animateOrb && !animateAvatar) return
-            if (!isShown || !animationsAllowed) return
             if (animateOrb) spinnerAngle = (spinnerAngle + 6f) % 360f
             if (animateAvatar) avatarPhase = (avatarPhase + 0.32f) % (Math.PI.toFloat() * 2f)
+
+            val reactionExpr = petBehaviour.currentReaction()?.first
+            val effectiveExpr = reactionExpr ?: petState.expression
+            petMotion = petBehaviour.advance(
+                deltaMs = deltaMs,
+                baseExpression = effectiveExpr,
+                character = petState.character,
+                audioLevel = audioLevel,
+                isSpeaking = currentState == IslandState.SPEAKING && speechActive,
+                canAnimate = animationsAllowed
+            )
+
             invalidate()
-            handler.postDelayed(this, 33L)
+            val delay = if (currentState == IslandState.IDLE && reactionExpr == null && !petBehaviour.isYawning()) 66L else 33L
+            handler.postDelayed(this, delay)
         }
     }
     private val blinkOpenRunnable = Runnable {
@@ -144,18 +183,25 @@ class DynamicIsland(
         }
     }
 
-    // Touch
+    // Touch & drag
     private var touchDownX   = 0f
     private var touchDownY   = 0f
     private var touchDownMs  = 0L
+    private var startLpX     = 0
+    private var startLpY     = 0
+    private var isDragging   = false
+    private var lastTapUpMs  = 0L
+    private var pendingSingleTapRunnable: Runnable? = null
+    private var savedCompactX = 0
+    private var savedCompactY = (8 * density).toInt()
 
     private val longPressRunnable = Runnable {
-        VoxynLogger.i("DynamicIsland long-pressed — pausing listening", "OVERLAY")
-        try {
-            context.startService(Intent(context, VoiceInputService::class.java).apply {
-                action = VoiceInputService.ACTION_STOP_LISTENING
-            })
-        } catch (_: Exception) {}
+        if (isDragging) return@Runnable
+        VoxynLogger.i("DynamicIsland long-pressed — opening companion panel", "OVERLAY")
+        pendingSingleTapRunnable?.let(handler::removeCallbacks)
+        requestedExpandedTab = 1
+        petSoundManager.play(PetSoundEffect.GENTLE_TAP, petState)
+        expand()
     }
 
     init {
@@ -164,7 +210,20 @@ class DynamicIsland(
         panel = ComposeView(context).apply {
             visibility = GONE
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
-            setContent { IslandExpandedPanel(surfaceStore, todoRepository, mediaRepository, activityRepository, ::collapse, onShortcut) }
+            setContent {
+                IslandExpandedPanel(
+                    store = surfaceStore,
+                    todoRepository = todoRepository,
+                    mediaRepository = mediaRepository,
+                    activityRepository = activityRepository,
+                    petStateBridge = petStateBridge,
+                    petPreferencesRepository = petPreferencesRepository,
+                    petSoundManager = petSoundManager,
+                    requestedTab = requestedExpandedTab,
+                    onCollapse = ::collapse,
+                    onShortcut = onShortcut
+                )
+            }
         }
         addView(panel, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         isClickable = true
@@ -178,6 +237,7 @@ class DynamicIsland(
         handler.removeCallbacks(animationRunnable)
         handler.removeCallbacks(idleBlinkRunnable)
         handler.removeCallbacks(blinkOpenRunnable)
+        pendingSingleTapRunnable?.let(handler::removeCallbacks)
         stateCollectionJob?.cancel()
         stateCollectionJob = null
         stateCollection?.cancel()
@@ -192,11 +252,21 @@ class DynamicIsland(
         val collectionScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         stateCollection = collectionScope
         stateCollectionJob = collectionScope.launch {
-            surfaceStore.state.collect { presentation ->
-                renderState(presentation)
-                if (expanded != presentation.expanded) applyExpanded(presentation.expanded)
-                invalidate()
-                scheduleIdleBlink()
+            launch {
+                surfaceStore.state.collect { presentation ->
+                    renderState(presentation)
+                    if (expanded != presentation.expanded) applyExpanded(presentation.expanded)
+                    invalidate()
+                    scheduleIdleBlink()
+                }
+            }
+            launch {
+                petStateBridge.state.collect { nextPet ->
+                    petState = nextPet
+                    contentDescription = "VOXYN ${nextPet.character.displayName}, ${nextPet.moodLabel}, ${statusText}"
+                    scheduleAnimation()
+                    invalidate()
+                }
             }
         }
         scheduleAnimation()
@@ -329,6 +399,8 @@ class DynamicIsland(
         widthAnimator?.cancel()
         expanded = expand
         if (expand) {
+            savedCompactX = lp.x
+            savedCompactY = lp.y
             panel.visibility = VISIBLE
             panel.bringToFront()
             val targetWidth = (screenWidth() * 0.92f).coerceAtMost(420f * density).toInt()
@@ -337,14 +409,17 @@ class DynamicIsland(
             val targetHeight = (460f * density).toInt().coerceAtMost(
                 (resources.displayMetrics.heightPixels - statusBarHeight - 32f * density).toInt().coerceAtLeast((300f * density).toInt())
             )
+            lp.x = 0
             lp.y = (8f * density).toInt() + statusBarHeight
             lp.flags = lp.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
             animateWindowSize(targetWidth, targetHeight)
         } else {
             panel.visibility = GONE
-            lp.y = (8f * density).toInt()
+            lp.x = savedCompactX
+            lp.y = savedCompactY
             lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
             animateWindowSize(currentWidthPx.toInt().coerceAtMost(screenWidth().toInt()), compactHeightPx)
+            scheduleAnimation()
         }
         updateWindowLayout()
     }
@@ -396,9 +471,18 @@ class DynamicIsland(
 
     private fun scheduleAnimation() {
         handler.removeCallbacks(animationRunnable)
-        val shouldAnimate = currentState == IslandState.PROCESSING || currentState == IslandState.PLANNING ||
-            (currentState == IslandState.SPEAKING && speechActive)
-        if (isShown && animationsAllowed && shouldAnimate) handler.post(animationRunnable)
+        val mascotActive = surfaceStore.state.value.mascotEnabled && !surfaceStore.state.value.minimalNotch
+        val shouldAnimate = !expanded && (
+            mascotActive ||
+                currentState == IslandState.PROCESSING ||
+                currentState == IslandState.PLANNING ||
+                (currentState == IslandState.SPEAKING && speechActive)
+            )
+        if (isShown && animationsAllowed && shouldAnimate) {
+            handler.post(animationRunnable)
+        } else {
+            lastPetTickMs = 0L
+        }
         scheduleIdleBlink()
     }
 
@@ -457,6 +541,40 @@ class DynamicIsland(
 
         val cy = h / 2f
         val textY = cy - (textPaint.ascent() + textPaint.descent()) / 2f
+
+        if (surfaceStore.state.value.minimalNotch && (currentState == IslandState.IDLE || currentState == IslandState.STOPPED)) {
+            canvas.drawRoundRect(w * .38f, cy - density, w * .62f, cy + density, density, density, dotPaint)
+            return
+        }
+
+        val showPet = surfaceStore.state.value.mascotEnabled && !surfaceStore.state.value.minimalNotch
+        if (showPet) {
+            val petCx = 20f * density
+            val petRadius = 11.5f * density
+            val reactionOverride = petBehaviour.currentReaction()?.first
+            val effectivePetState = if (reactionOverride != null) petState.copy(expression = reactionOverride) else petState
+
+            if ((currentState == IslandState.LISTENING || currentState == IslandState.PARTIAL_TRANSCRIPT) && audioLevel > 0.04f) {
+                val alpha = (audioLevel * 125f).toInt().coerceIn(0, 125)
+                voiceGlowPaint.color = Color.argb(alpha, 0, 229, 255)
+                val glowWidth = (8f + audioLevel * w * 0.22f).coerceAtMost(w * 0.36f)
+                voiceGlowRect.set(w / 2f - glowWidth, h - 3f * density, w / 2f + glowWidth, h + 2f * density)
+                canvas.drawOval(voiceGlowRect, voiceGlowPaint)
+            }
+
+            petRenderer.draw(canvas, petCx, cy, petRadius, effectivePetState, petMotion)
+
+            val textStartX = 36f * density
+            if (currentState == IslandState.SUCCESS || currentState == IslandState.ERROR) {
+                val availableW = (w - textStartX - 10f * density).coerceAtLeast(10f)
+                val textW = textPaint.measureText(statusText)
+                val tx = textStartX + ((availableW - textW) / 2f).coerceAtLeast(0f)
+                canvas.drawText(statusText, tx, textY, textPaint)
+            } else {
+                canvas.drawText(statusText, textStartX, textY, textPaint)
+            }
+            return
+        }
 
         when (currentState) {
             IslandState.STOPPED, IslandState.IDLE -> {
@@ -582,30 +700,95 @@ class DynamicIsland(
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (expanded) return true
+        val touchSlopPx = 18f * density
         when (event.action) {
             MotionEvent.ACTION_DOWN -> {
-                touchDownX  = event.rawX
-                touchDownY  = event.rawY
+                touchDownX = event.rawX
+                touchDownY = event.rawY
                 touchDownMs = System.currentTimeMillis()
+                startLpX = lp.x
+                startLpY = lp.y
+                isDragging = false
                 handler.postDelayed(longPressRunnable, 600L)
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val dx = event.rawX - touchDownX
+                val dy = event.rawY - touchDownY
+                if (!isDragging && (abs(dx) > touchSlopPx || abs(dy) > touchSlopPx)) {
+                    isDragging = true
+                    handler.removeCallbacks(longPressRunnable)
+                    pendingSingleTapRunnable?.let(handler::removeCallbacks)
+                }
+                if (isDragging) {
+                    val maxX = ((screenWidth() - currentWidthPx) / 2f).coerceAtLeast(0f).toInt()
+                    val statusBarId = resources.getIdentifier("status_bar_height", "dimen", "android")
+                    val minY = if (statusBarId > 0) (resources.getDimensionPixelSize(statusBarId) * 0.25f).toInt() else (4 * density).toInt()
+                    val maxY = (resources.displayMetrics.heightPixels - compactHeightPx - (48 * density).toInt()).coerceAtLeast(minY)
+                    lp.x = (startLpX + dx.toInt()).coerceIn(-maxX, maxX)
+                    lp.y = (startLpY + dy.toInt()).coerceIn(minY, maxY)
+                    updateWindowLayout()
+                }
                 return true
             }
             MotionEvent.ACTION_UP -> {
                 handler.removeCallbacks(longPressRunnable)
+                if (isDragging) {
+                    isDragging = false
+                    snapPositionToEdgeOrCenter()
+                    return true
+                }
                 val dt = System.currentTimeMillis() - touchDownMs
                 val dx = abs(event.rawX - touchDownX)
                 val dy = abs(event.rawY - touchDownY)
-                if (dt < 600L && dx < 20f && dy < 20f) {
-                    performClick()
+                if (dt < 600L && dx < touchSlopPx && dy < touchSlopPx) {
+                    val now = System.currentTimeMillis()
+                    if (now - lastTapUpMs < 260L) {
+                        // Double tap -> playful pet reaction without expanding or issuing a command
+                        pendingSingleTapRunnable?.let(handler::removeCallbacks)
+                        lastTapUpMs = 0L
+                        petBehaviour.triggerInteraction(PetInteractionType.DOUBLE_TAP, petState.character, context)
+                        petSoundManager.play(PetSoundEffect.HAPPY_REACTION, petState)
+                        scheduleAnimation()
+                        invalidate()
+                    } else {
+                        lastTapUpMs = now
+                        pendingSingleTapRunnable?.let(handler::removeCallbacks)
+                        val r = Runnable {
+                            requestedExpandedTab = 0
+                            performClick()
+                        }
+                        pendingSingleTapRunnable = r
+                        handler.postDelayed(r, 270L)
+                    }
                 }
                 return true
             }
             MotionEvent.ACTION_CANCEL -> {
                 handler.removeCallbacks(longPressRunnable)
+                isDragging = false
                 return true
             }
         }
         return super.onTouchEvent(event)
+    }
+
+    private fun snapPositionToEdgeOrCenter() {
+        val maxX = ((screenWidth() - currentWidthPx) / 2f).coerceAtLeast(0f).toInt()
+        val snapTargetX = when {
+            lp.x < -maxX * 0.45f -> -maxX
+            lp.x > maxX * 0.45f -> maxX
+            else -> 0
+        }
+        ValueAnimator.ofInt(lp.x, snapTargetX).apply {
+            duration = 180L
+            interpolator = AccelerateDecelerateInterpolator()
+            addUpdateListener {
+                lp.x = it.animatedValue as Int
+                updateWindowLayout()
+            }
+            start()
+        }
     }
 
     override fun performClick(): Boolean {

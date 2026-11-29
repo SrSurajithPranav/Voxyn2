@@ -22,6 +22,9 @@ import android.view.Gravity
 import android.view.WindowManager
 import com.voxyn.MainActivity
 import com.voxyn.engine.VoxynEngine
+import com.voxyn.pet.PetPreferencesRepository
+import com.voxyn.pet.PetSoundManager
+import com.voxyn.pet.PetStateBridge
 import com.voxyn.utils.VoxynLogger
 import org.koin.android.ext.android.inject
 
@@ -31,6 +34,9 @@ class OverlayService : Service() {
     private val todoRepository: IslandTodoRepository by inject()
     private val mediaRepository: IslandMediaRepository by inject()
     private val activityRepository: IslandActivityRepository by inject()
+    private val petStateBridge: PetStateBridge by inject()
+    private val petPreferencesRepository: PetPreferencesRepository by inject()
+    private val petSoundManager: PetSoundManager by inject()
     private val engine: VoxynEngine by inject()
     private var batteryReceiver: BroadcastReceiver? = null
     private var audioDeviceCallback: AudioDeviceCallback? = null
@@ -140,7 +146,18 @@ class OverlayService : Service() {
                 y = topMarginPx
             }
 
-            val island = DynamicIsland(this, windowManager, layoutParams!!, surfaceStore, todoRepository, mediaRepository, activityRepository) { command ->
+            val island = DynamicIsland(
+                this,
+                windowManager,
+                layoutParams!!,
+                surfaceStore,
+                todoRepository,
+                mediaRepository,
+                activityRepository,
+                petStateBridge,
+                petPreferencesRepository,
+                petSoundManager
+            ) { command ->
                 if (!engine.isProcessing()) engine.process(command)
                 else VoxynLogger.w("Island shortcut ignored while the voice pipeline is busy", "OVERLAY")
             }
@@ -261,10 +278,13 @@ class OverlayService : Service() {
     }
 
     fun setMicrophoneLevel(rmsDb: Float) {
+        val normalized = ((rmsDb + 55f) / 40f).coerceIn(0f, 1f)
+        petStateBridge.setAudioLevel(normalized)
         handler.post { dynamicIsland?.updateAudioLevel(rmsDb) }
     }
 
     fun setSpeechActive(active: Boolean) {
+        petStateBridge.setSpeakingActive(active)
         handler.post { dynamicIsland?.setSpeechActive(active) }
     }
 

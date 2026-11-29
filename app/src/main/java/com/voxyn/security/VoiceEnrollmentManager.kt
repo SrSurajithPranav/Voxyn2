@@ -286,6 +286,9 @@ class VoiceEnrollmentManager(
         totalSamplesNeeded: Int,
         onProgress: (secondsRemaining: Int, progress: Float) -> Unit
     ): ShortArray {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            throw SecurityException("RECORD_AUDIO permission was revoked before recording")
+        }
         val minBufferSize = AudioRecord.getMinBufferSize(
             SAMPLE_RATE,
             AudioFormat.CHANNEL_IN_MONO,

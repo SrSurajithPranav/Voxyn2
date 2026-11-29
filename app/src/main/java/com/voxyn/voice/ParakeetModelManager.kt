@@ -179,7 +179,7 @@ class ParakeetModelManager(private val context: Context) {
         }
 
         val present = isModelPresent()
-        if (present) {
+        if (present && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             backupToDownloadsBlocking()
         }
         _state.update {
@@ -285,12 +285,14 @@ class ParakeetModelManager(private val context: Context) {
 
     // ─── Downloads (MediaStore) backup / restore ──────────────────────
 
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.Q)
     private fun backupToDownloadsBlocking() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
         if (!isModelPresent()) return
         for (f in MODEL_FILES) backupFileBlocking(f.name)
     }
 
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.Q)
     private fun backupFileBlocking(name: String) {
         runCatching {
             val resolver = context.contentResolver
@@ -384,8 +386,9 @@ class ParakeetModelManager(private val context: Context) {
         } ?: false
     }.getOrDefault(false)
 
-    private fun queryDownloadsUri(name: String): Uri? =
-        context.contentResolver.query(
+    private fun queryDownloadsUri(name: String): Uri? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        return context.contentResolver.query(
             MediaStore.Downloads.EXTERNAL_CONTENT_URI,
             arrayOf(MediaStore.Downloads._ID),
             "${MediaStore.Downloads.DISPLAY_NAME}=?",
@@ -396,4 +399,5 @@ class ParakeetModelManager(private val context: Context) {
                 ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, c.getLong(0))
             } else null
         }
+    }
 }

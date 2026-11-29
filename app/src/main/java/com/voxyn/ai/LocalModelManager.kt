@@ -271,8 +271,9 @@ class LocalModelManager(private val context: Context) {
         }
     }.getOrDefault(false)
 
-    private fun queryDownloadsUri(): Uri? =
-        context.contentResolver.query(
+    private fun queryDownloadsUri(): Uri? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        return context.contentResolver.query(
             MediaStore.Downloads.EXTERNAL_CONTENT_URI,
             arrayOf(MediaStore.Downloads._ID),
             "${MediaStore.Downloads.DISPLAY_NAME}=?",
@@ -283,6 +284,7 @@ class LocalModelManager(private val context: Context) {
                 ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, c.getLong(0))
             } else null
         }
+    }
 
     private fun isValidModel(file: File): Boolean {
         if (!file.exists() || file.length() < MIN_VALID_SIZE) return false

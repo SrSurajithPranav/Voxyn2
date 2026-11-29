@@ -16,6 +16,8 @@ import com.voxyn.MainActivity
 import com.voxyn.overlay.OverlayService
 import com.voxyn.utils.VoxynLogger
 import com.voxyn.overlay.IslandActivityRepository
+import com.voxyn.voice.VoiceBootState
+import com.voxyn.voice.VoiceInputService
 import org.koin.core.context.GlobalContext
 
 class BootReceiver : BroadcastReceiver() {
@@ -30,7 +32,7 @@ class BootReceiver : BroadcastReceiver() {
         // Android 14+ forbids starting a microphone FGS from BOOT_COMPLETED for this app.
         // Let the user resume from a visible Activity; continuous listening remains unchanged
         // once started and still auto-starts on versions where the platform allows it.
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
+        if (VoiceBootState.canRecover(context) && ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
             == PackageManager.PERMISSION_GRANTED) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 postResumeListeningNotification(context)
@@ -38,7 +40,7 @@ class BootReceiver : BroadcastReceiver() {
                 try {
                     context.startForegroundService(
                         Intent(context, com.voxyn.voice.VoiceInputService::class.java).apply {
-                            action = com.voxyn.voice.VoiceInputService.ACTION_START_LISTENING
+                            action = VoiceInputService.ACTION_BOOT_RECOVERY
                         }
                     )
                     VoxynLogger.i("VoiceInputService started on boot (24x7 Always-Listening Mode)", "BOOT")
