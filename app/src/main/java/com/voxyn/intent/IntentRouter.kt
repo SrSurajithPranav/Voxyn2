@@ -72,6 +72,14 @@ class IntentRouter {
             Regex("^(?:click|tap|press)\\s+(.+)$", RegexOption.IGNORE_CASE)
         ), paramExtractors = mapOf("target" to 1)),
 
+        IntentDef("STOP_PILOT", 0.98f, listOf(
+            Regex("^(?:stop|cancel|abort|exit)\\s+pilot(?:\\s+mode)?$", RegexOption.IGNORE_CASE)
+        )),
+
+        IntentDef("PILOT_GOAL", 0.96f, listOf(
+            Regex("^(?:pilot(?:\\s+mode)?|use\\s+pilot\\s+to|auto(?:mate)?|do\\s+this\\s+for\\s+me)\\s*[:,-]?\\s*(.+)$", RegexOption.IGNORE_CASE)
+        ), paramExtractors = mapOf("goal" to 1)),
+
         IntentDef("TYPE_AND_SEND", 0.96f, listOf(
             Regex("^(?:type|enter|write|input|reply|comment)\\s+(.+?)\\s+(?:and|then)\\s+(?:send|post|submit)(?:\\s+it)?$", RegexOption.IGNORE_CASE)
         ), paramExtractors = mapOf("text" to 1)),

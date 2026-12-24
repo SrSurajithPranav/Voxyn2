@@ -191,6 +191,32 @@ val appModule = module {
     single { AccessibilityCapability(androidContext()) }
     single { ModeCapability(get()) }
     single { CameraCapability(androidContext()) }
+    single {
+        com.voxyn.execution.PilotAgentEngine(
+            context = androidContext(),
+            appLaunchResolver = get(),
+            plannerProviderFactory = {
+                val secureKeys = get<com.voxyn.security.SecureKeyStore>()
+                val providers = buildList<com.voxyn.ai.AiProvider> {
+                    secureKeys.getKey(com.voxyn.security.SecureKeyStore.PROVIDER_GROQ)
+                        ?.let { add(com.voxyn.ai.OpenAiCompatibleProvider.groq(it)) }
+                    secureKeys.getKey(com.voxyn.security.SecureKeyStore.PROVIDER_OPENROUTER)
+                        ?.let { add(com.voxyn.ai.OpenAiCompatibleProvider.openRouter(it)) }
+                    secureKeys.getKey(com.voxyn.security.SecureKeyStore.PROVIDER_GEMINI)
+                        ?.let { add(com.voxyn.ai.OpenAiCompatibleProvider.gemini(it)) }
+                    (secureKeys.getKey(com.voxyn.security.SecureKeyStore.PROVIDER_CLAUDE)
+                        ?: BuildConfig.CLAUDE_API_KEY.takeIf { it.isNotBlank() })
+                        ?.let { add(ClaudeGeneralProvider(it)) }
+                    secureKeys.getKey(com.voxyn.security.SecureKeyStore.PROVIDER_OPENAI)
+                        ?.let { add(com.voxyn.ai.OpenAiCompatibleProvider.openAi(it)) }
+                    // Offline fallback if no cloud key is configured
+                    add(get<com.voxyn.ai.AiProvider>())
+                }
+                providers.takeIf { it.isNotEmpty() }?.let { com.voxyn.ai.ProviderFallbackChain(it) }
+            }
+        )
+    }
+    single { com.voxyn.execution.capabilities.PilotCapability(get()) }
 
     single {
         CapabilityRegistry(
@@ -203,7 +229,8 @@ val appModule = module {
                 get<NavigationCapability>(),
                 get<AccessibilityCapability>(),
                 get<ModeCapability>(),
-                get<CameraCapability>()
+                get<CameraCapability>(),
+                get<com.voxyn.execution.capabilities.PilotCapability>()
             )
         )
     }

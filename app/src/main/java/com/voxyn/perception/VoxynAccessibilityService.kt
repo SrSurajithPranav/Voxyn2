@@ -288,4 +288,60 @@ class VoxynAccessibilityService : AccessibilityService() {
         }
         return null
     }
+
+    /**
+     * Captures a compact, secret-redacted summary of interactive and readable UI
+     * nodes on the active screen for the autonomous Pilot agent.
+     *
+     * Returns Pair(packageName, snapshotText). Returns Pair(pkg, "") if blocked
+     * inside a sensitive banking/UPI/password app.
+     */
+    fun captureScreenSnapshot(maxNodes: Int = 60): Pair<String?, String> {
+        val root = rootInActiveWindow ?: return Pair(null, "")
+        val pkg = root.packageName?.toString()
+        if (com.voxyn.security.SensitiveScreenGuard.isBlockedAutomationPackage(pkg)) {
+            VoxynLogger.w("A11Y: Refused Pilot snapshot inside sensitive app: $pkg", "A11Y")
+            return Pair(pkg, "")
+        }
+
+        val lines = mutableListOf<String>()
+        lines.add("App: ${pkg ?: "unknown"}")
+        collectSnapshotNodes(root, lines, maxNodes)
+        val raw = lines.joinToString("\n")
+        return Pair(pkg, com.voxyn.security.SensitiveScreenGuard.redactSensitiveText(raw))
+    }
+
+    private fun collectSnapshotNodes(
+        node: AccessibilityNodeInfo,
+        out: MutableList<String>,
+        maxNodes: Int
+    ) {
+        if (out.size >= maxNodes + 1) return
+        if (node.packageName?.toString() == packageName) return
+
+        val text = node.text?.toString()?.trim()?.replace("\n", " ")?.take(80).orEmpty()
+        val desc = node.contentDescription?.toString()?.trim()?.replace("\n", " ")?.take(80).orEmpty()
+        val label = text.ifEmpty { desc }
+        val isInteractive = node.isClickable || node.isEditable || node.isScrollable
+
+        if (label.isNotEmpty() || isInteractive) {
+            val tags = buildList {
+                if (node.isEditable) add("editable")
+                if (node.isClickable) add("clickable")
+                if (node.isScrollable) add("scrollable")
+            }.joinToString(",")
+            val tagPart = if (tags.isNotEmpty()) "($tags) " else ""
+            if (label.isNotEmpty()) {
+                out.add("[${out.size}] $tagPart\"$label\"")
+            } else if (node.isEditable) {
+                out.add("[${out.size}] ($tags) <input>")
+            }
+        }
+
+        for (i in 0 until node.childCount) {
+            if (out.size >= maxNodes + 1) return
+            val child = node.getChild(i) ?: continue
+            collectSnapshotNodes(child, out, maxNodes)
+        }
+    }
 }
