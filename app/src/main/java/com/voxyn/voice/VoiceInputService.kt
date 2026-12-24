@@ -515,7 +515,7 @@ class VoiceInputService : Service() {
             }
             val deadline = System.currentTimeMillis() + VoxynConstants.PIPELINE_MAX_WAIT_MS
             while (System.currentTimeMillis() < deadline && (engine.isProcessing() || tts.isSpeaking())) {
-                delay(200L)
+                delay(50L)
             }
             // Apply MIC_SETTLE_MS before re-arming AudioRecord to avoid HAL race conditions after TTS.
             delay(VoxynConstants.MIC_SETTLE_MS)

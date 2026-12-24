@@ -43,7 +43,7 @@ class LocalModelManager(private val context: Context) {
         const val MODEL_FILE_NAME   = "llm.task"
         const val DOWNLOAD_FILE_NAME = "voxyn-llm.task"
         const val DOWNLOAD_DIR       = "Download/VoxynAI"
-        private const val MIN_VALID_SIZE = 1_000_000L
+        private const val MIN_VALID_SIZE = 100_000_000L
     }
 
     val modelFile: File
@@ -97,51 +97,74 @@ class LocalModelManager(private val context: Context) {
 
             val tmp = File(modelFile.parentFile, "$MODEL_FILE_NAME.part")
             for (url in MODEL_URLS) {
-                if (tmp.length() >= MIN_VALID_SIZE) {
-                    // A full-size .part that never got validated is corrupt — discard it.
-                    tmp.delete()
-                }
                 var downloadedTotal = if (tmp.exists()) tmp.length() else 0L
                 try {
-                    val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                    var conn = (URL(url).openConnection() as HttpURLConnection).apply {
                         requestMethod = "GET"
                         connectTimeout = 15_000
                         readTimeout = 30_000
                         instanceFollowRedirects = true
                         setRequestProperty("User-Agent", "VOXYN/1.0 (Android assistant)")
-                        if (downloadedTotal > 0 && downloadedTotal < MIN_VALID_SIZE) {
+                        if (downloadedTotal > 0L) {
                             setRequestProperty("Range", "bytes=$downloadedTotal-")
                         }
                     }
-                    val code = conn.responseCode
+                    var code = conn.responseCode
+                    if (code == 416 && downloadedTotal > 0L) {
+                        // Partial file is at or past remote EOF; check if already complete or restart clean.
+                        conn.disconnect()
+                        if (isValidModel(tmp) && tmp.renameTo(modelFile)) {
+                            VoxynLogger.i("Local LLM model ready: ${modelFile.length() / 1_000_000} MB from $url", "AI")
+                            backupToDownloadsBlocking()
+                            return@withContext DownloadOutcome(true, "Local AI model ready. VOXYN now works offline.")
+                        }
+                        tmp.delete()
+                        downloadedTotal = 0L
+                        conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                            requestMethod = "GET"
+                            connectTimeout = 15_000
+                            readTimeout = 30_000
+                            instanceFollowRedirects = true
+                            setRequestProperty("User-Agent", "VOXYN/1.0 (Android assistant)")
+                        }
+                        code = conn.responseCode
+                    }
                     if (code != 200 && code != 206) {
                         VoxynLogger.e("Model download HTTP $code from $url", tag = "AI")
+                        conn.disconnect()
                         continue
                     }
 
-                    val total = conn.contentLengthLong
+                    val append = (code == 206 && downloadedTotal > 0L)
+                    if (!append) downloadedTotal = 0L
+                    val contentLen = conn.contentLengthLong
+                    val total = if (contentLen > 0L) {
+                        if (append) downloadedTotal + contentLen else contentLen
+                    } else -1L
+
                     conn.inputStream.use { input ->
-                        FileOutputStream(tmp, code == 206 && downloadedTotal > 0).use { out ->
+                        FileOutputStream(tmp, append).use { out ->
                             val buf = ByteArray(128 * 1024)
                             while (true) {
                                 val read = input.read(buf)
                                 if (read == -1) break
                                 out.write(buf, 0, read)
                                 downloadedTotal += read
-                                if (total > 0) {
+                                if (total > 0L) {
                                     onProgress((downloadedTotal.toFloat() / total).coerceIn(0f, 1f))
                                 }
                             }
                         }
                     }
 
-                    if (downloadedTotal > MIN_VALID_SIZE && isValidModel(tmp) && tmp.renameTo(modelFile)) {
+                    val sizeComplete = total <= 0L || downloadedTotal >= total
+                    if (sizeComplete && isValidModel(tmp) && tmp.renameTo(modelFile)) {
                         VoxynLogger.i("Local LLM model ready: ${modelFile.length() / 1_000_000} MB from $url", "AI")
                         backupToDownloadsBlocking()
                         return@withContext DownloadOutcome(true, "Local AI model ready. VOXYN now works offline.")
                     }
                     tmp.delete()
-                    VoxynLogger.e("Model file invalid (${downloadedTotal} bytes) from $url", tag = "AI")
+                    VoxynLogger.e("Model file invalid (${downloadedTotal} / $total bytes) from $url", tag = "AI")
                 } catch (e: Exception) {
                     VoxynLogger.e("Model download failed from $url: ${e.message}", tag = "AI")
                 }
@@ -289,9 +312,22 @@ class LocalModelManager(private val context: Context) {
     private fun isValidModel(file: File): Boolean {
         if (!file.exists() || file.length() < MIN_VALID_SIZE) return false
         return runCatching {
-            java.util.zip.ZipFile(file).use { zip ->
-                zip.entries().hasMoreElements()
+            val head = ByteArray(8)
+            var h = 0
+            file.inputStream().use { ins ->
+                while (h < 8) {
+                    val n = ins.read(head, h, 8 - h)
+                    if (n < 0) break
+                    h += n
+                }
             }
+            if (h < 6) return@runCatching false
+            // MediaPipe .task bundles are ZIPs either at offset 0 or 4-byte zero-aligned at offset 4.
+            val pkAt0 = head[0] == 0x50.toByte() && head[1] == 0x4B.toByte() &&
+                head[2] == 0x03.toByte() && head[3] == 0x04.toByte()
+            val pkAt4 = h >= 8 && head[4] == 0x50.toByte() && head[5] == 0x4B.toByte() &&
+                head[6] == 0x03.toByte() && head[7] == 0x04.toByte()
+            pkAt0 || pkAt4
         }.getOrDefault(false)
     }
 }

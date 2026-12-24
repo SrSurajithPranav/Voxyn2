@@ -18,7 +18,7 @@ object VoxynConstants {
      *
      * Inspiration: Friday Mobile FridayWakeWordService.kt MIC_SETTLE_MS = 200L
      */
-    const val MIC_SETTLE_MS: Long = 200L
+    const val MIC_SETTLE_MS: Long = 100L
 
     /**
      * Milliseconds to wait after audio focus is granted before reading PCM
@@ -48,7 +48,7 @@ object VoxynConstants {
      * the loop re-arms. Shorter than REARM_DELAY_MS because no audio routing
      * state change happened.
      */
-    const val SILENCE_REARM_DELAY_MS: Long = 100L
+    const val SILENCE_REARM_DELAY_MS: Long = 60L
 
     /**
      * Shortest initial startup delay before the first beginListening() call.

@@ -34,7 +34,7 @@ class VoskCommandRecognizer(
     companion object {
         private const val SAMPLE_RATE           = 16000
         private const val SILENCE_TIMEOUT_MS    = 8_000L
-        private const val ENDPOINT_SILENCE_MS   = 1_200L
+        private const val ENDPOINT_SILENCE_MS   = 650L
 
         private val COMMAND_WORDS = listOf(
             "open", "launch", "start", "stop", "turn", "on", "off", "enable", "disable",

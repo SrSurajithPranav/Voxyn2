@@ -181,7 +181,7 @@ class SherpaParakeetRecognizer(
                 speechNotified = false
                 startTime = now
             }
-                delay(10L)
+                kotlinx.coroutines.yield()
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -216,8 +216,8 @@ class SherpaParakeetRecognizer(
             sileroVadModelConfig = SileroVadModelConfig().apply {
                 model = modelManager.file("silero_vad.onnx").absolutePath
                 threshold = 0.5f
-                minSilenceDuration = 0.8f
-                minSpeechDuration = 0.25f
+                minSilenceDuration = 0.45f
+                minSpeechDuration = 0.15f
                 maxSpeechDuration = 10f
                 windowSize = 512
             }

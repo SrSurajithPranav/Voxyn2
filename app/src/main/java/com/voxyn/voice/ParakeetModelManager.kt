@@ -119,7 +119,7 @@ class ParakeetModelManager(private val context: Context) {
                     modelType = "nemo_transducer"
                     transducer = t
                     tokens = file("tokens.txt").absolutePath
-                    numThreads = 2
+                    numThreads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
                     provider = "cpu"
                     debug = false
                 }
