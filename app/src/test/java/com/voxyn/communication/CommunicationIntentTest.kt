@@ -172,4 +172,29 @@ class CommunicationIntentTest {
         assertEquals("CONTACT_LOOKUP", result.action)
         assertEquals("rahul", result.params["contact"])
     }
+
+    @Test
+    fun `send a whatsapp message to amma extracts amma and never a`() {
+        val result = router.route("send a whatsapp message to amma")
+        assertEquals("SEND_WHATSAPP_MESSAGE", result.action)
+        assertEquals("amma", result.params["recipient"])
+        assertEquals("whatsapp", result.params["channel"])
+        assertFalse(result.params.containsKey("message"))
+    }
+
+    @Test
+    fun `send a message to amma extracts amma cleanly`() {
+        val result = router.route("send a message to amma")
+        assertEquals("SEND_MESSAGE", result.action)
+        assertEquals("amma", result.params["recipient"])
+        assertEquals("sms", result.params["channel"])
+    }
+
+    @Test
+    fun `send a whatsapp message to amma saying reached safely extracts both`() {
+        val result = router.route("send a whatsapp message to amma saying reached safely")
+        assertEquals("SEND_WHATSAPP_MESSAGE", result.action)
+        assertEquals("amma", result.params["recipient"])
+        assertEquals("reached safely", result.params["message"])
+    }
 }

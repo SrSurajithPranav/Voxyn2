@@ -156,26 +156,32 @@ class IntentRouter {
         )),
 
         IntentDef("SEND_WHATSAPP_MESSAGE", 0.94f, listOf(
-            Regex("^(?:send\\s+)?(?:message|text)\\s+(.+?)\\s+(?:on|via|through)\\s+whatsapp\\s+(?:saying|that|:)\\s+(.+)$", RegexOption.IGNORE_CASE),
-            Regex("^(?:send\\s+)?(?:message|text)\\s+(.+?)\\s+(?:on|via|through)\\s+whatsapp\\s+(.+)$", RegexOption.IGNORE_CASE),
-            Regex("^(?:send\\s+)?whatsapp(?:\\s+message)?(?:\\s+to\\s+|\\s+)(.+?)\\s+(?:saying|that|:)\\s+(.+)$", RegexOption.IGNORE_CASE),
-            Regex("^(?:send\\s+)?whatsapp(?:\\s+message)?\\s+to\\s+(.+?)\\s+(.+)$", RegexOption.IGNORE_CASE),
-            Regex("^(?:send\\s+)?whatsapp(?:\\s+message)?\\s+to\\s+(.+)$", RegexOption.IGNORE_CASE),
-            Regex("^(?:send\\s+)?(.+?)\\s+(?:a\\s+)?whatsapp(?:\\s+message)?\\s+(?:saying|that|:)\\s+(.+)$", RegexOption.IGNORE_CASE),
-            Regex("^(?:send\\s+)?(.+?)\\s+(?:a\\s+)?whatsapp(?:\\s+message)?\\s+(.+)$", RegexOption.IGNORE_CASE),
-            Regex("^whatsapp\\s+(.+?)\\s+(?:saying|that|:)\\s+(.+)$", RegexOption.IGNORE_CASE),
-            Regex("^whatsapp\\s+(.+?)\\s+(.+)$", RegexOption.IGNORE_CASE),
-            Regex("^(?:send\\s+)?whatsapp(?:\\s+message)?\\s+(.+)$", RegexOption.IGNORE_CASE)
+            Regex("^(?:send\\s+)?(?:a\\s+|an\\s+)?(?:message|text)\\s+to\\s+(.+?)\\s+(?:on|via|through)\\s+whatsapp\\s+(?:saying|that|:)\\s+(.+)$", RegexOption.IGNORE_CASE),
+            Regex("^(?:send\\s+)?(?:a\\s+|an\\s+)?(?:message|text)\\s+to\\s+(.+?)\\s+(?:on|via|through)\\s+whatsapp$", RegexOption.IGNORE_CASE),
+            Regex("^(?:send\\s+)?(?:message|text)\\s+(?!(?:a|an|the)\\b)(.+?)\\s+(?:on|via|through)\\s+whatsapp\\s+(?:saying|that|:)\\s+(.+)$", RegexOption.IGNORE_CASE),
+            Regex("^(?:send\\s+)?(?:message|text)\\s+(?!(?:a|an|the)\\b)(.+?)\\s+(?:on|via|through)\\s+whatsapp\\s+(.+)$", RegexOption.IGNORE_CASE),
+            Regex("^(?:send\\s+)?(?:a\\s+|an\\s+)?whatsapp(?:\\s+message)?\\s+to\\s+(.+?)\\s+(?:saying|that|:)\\s+(.+)$", RegexOption.IGNORE_CASE),
+            Regex("^(?:send\\s+)?(?:a\\s+|an\\s+)?whatsapp(?:\\s+message)?\\s+(?:saying|that|:)\\s+(.+)$", RegexOption.IGNORE_CASE),
+            Regex("^(?:send\\s+)?(?:a\\s+|an\\s+)?whatsapp(?:\\s+message)?\\s+to\\s+(.+?)\\s+(.+)$", RegexOption.IGNORE_CASE),
+            Regex("^(?:send\\s+)?(?:a\\s+|an\\s+)?whatsapp(?:\\s+message)?\\s+to\\s+(.+)$", RegexOption.IGNORE_CASE),
+            Regex("^(?:send\\s+)?whatsapp(?:\\s+message)?\\s+(.+?)\\s+(?:saying|that|:)\\s+(.+)$", RegexOption.IGNORE_CASE),
+            Regex("^(?:send\\s+)?(?!(?:a|an|the|message|messages|text|sms|to)\\b)(.+?)\\s+(?:a\\s+)?whatsapp(?:\\s+message)?\\s+(?:saying|that|:)\\s+(.+)$", RegexOption.IGNORE_CASE),
+            Regex("^(?:send\\s+)?(?!(?:a|an|the|message|messages|text|sms|to)\\b)(.+?)\\s+(?:a\\s+)?whatsapp(?:\\s+message)?\\s+(.+)$", RegexOption.IGNORE_CASE),
+            Regex("^whatsapp\\s+(?!(?:message|to|a|an|the)\\b)(.+?)\\s+(?:saying|that|:)\\s+(.+)$", RegexOption.IGNORE_CASE),
+            Regex("^whatsapp\\s+(?!(?:message|to|a|an|the)\\b)(.+?)\\s+(.+)$", RegexOption.IGNORE_CASE),
+            Regex("^(?:send\\s+)?(?:a\\s+|an\\s+)?whatsapp(?:\\s+message)?\\s+(?!to\\b)(.+)$", RegexOption.IGNORE_CASE)
         )),
 
         IntentDef("SEND_UNSUPPORTED_CHANNEL", 0.93f, listOf(
-            Regex("^send\\s+(?!(?:a|whatsapp|text|message|sms)\\b)([a-zA-Z0-9]+)\\s+message\\s+to\\s+(.+?)\\s+(?:saying|that|:)?\\s*(.+)$", RegexOption.IGNORE_CASE),
-            Regex("^send\\s+(?!(?:a|whatsapp|text|message|sms)\\b)([a-zA-Z0-9]+)\\s+message\\s+(.+?)\\s+(?:saying|that|:)?\\s*(.+)$", RegexOption.IGNORE_CASE)
+            Regex("^send\\s+(?:a\\s+|an\\s+)?(?!(?:a|an|the|whatsapp|text|message|messages|sms)\\b)([a-zA-Z0-9]+)\\s+message\\s+to\\s+(.+?)\\s+(?:saying|that|:)?\\s*(.+)$", RegexOption.IGNORE_CASE),
+            Regex("^send\\s+(?:a\\s+|an\\s+)?(?!(?:a|an|the|whatsapp|text|message|messages|sms)\\b)([a-zA-Z0-9]+)\\s+message\\s+(.+?)\\s+(?:saying|that|:)?\\s*(.+)$", RegexOption.IGNORE_CASE)
         )),
 
         IntentDef("SEND_MESSAGE", 0.92f, listOf(
-            Regex("^(?:text|message)\\s+(.+?)\\s+(?:saying|that|:)\\s+(.+)$", RegexOption.IGNORE_CASE),
+            Regex("^(?:send\\s+)?(?:a\\s+|an\\s+)?(?:text|message|sms)\\s+to\\s+(.+?)\\s+(?:saying|that|:)\\s+(.+)$", RegexOption.IGNORE_CASE),
             Regex("^(?:text|message)\\s+(?:saying|that)\\s+(.+)$", RegexOption.IGNORE_CASE),
+            Regex("^(?:send\\s+)?(?:a\\s+|an\\s+)?(?:text|message|sms)\\s+to\\s+(.+)$", RegexOption.IGNORE_CASE),
+            Regex("^(?:text|message)\\s+(.+?)\\s+(?:saying|that|:)\\s+(.+)$", RegexOption.IGNORE_CASE),
             Regex("^(?:text|message)\\s+(.+)$", RegexOption.IGNORE_CASE),
             Regex("^tell\\s+(?!me\\b)(.+?)\\s+(?:that|to)\\s+(.+)$", RegexOption.IGNORE_CASE),
             Regex("^tell\\s+(?!me\\b)(.+?)\\s+(.+)$", RegexOption.IGNORE_CASE),
@@ -626,16 +632,26 @@ class IntentRouter {
                 "group" to (match.groupValues.getOrNull(1)?.trim()?.removePrefix("the ") ?: ""),
                 "message" to (match.groupValues.getOrNull(2)?.trim() ?: "")
             )
-            "SEND_WHATSAPP_MESSAGE" -> buildMap {
-                put("channel", "whatsapp")
-                (match.groupValues.getOrNull(1)?.trim() ?: "").takeIf { it.isNotEmpty() }?.let { put("recipient", it) }
-                (match.groupValues.getOrNull(2)?.trim() ?: "").takeIf { it.isNotEmpty() }?.let { put("message", it) }
-            }
-            "SEND_MESSAGE" -> when (patternIndex) {
-                // "(text|message) saying/that <body>" → body only, recipient unknown
-                1 -> mapOf("message" to (match.groupValues.getOrNull(1)?.trim() ?: ""))
-                // "send this to <recipient>" → recipient + screen-content marker
+            "SEND_WHATSAPP_MESSAGE" -> when (patternIndex) {
                 5 -> mapOf(
+                    "channel" to "whatsapp",
+                    "message" to (match.groupValues.getOrNull(1)?.trim() ?: "")
+                )
+                else -> buildMap {
+                    put("channel", "whatsapp")
+                    (match.groupValues.getOrNull(1)?.trim() ?: "").takeIf { it.isNotEmpty() }?.let { put("recipient", it) }
+                    (match.groupValues.getOrNull(2)?.trim() ?: "").takeIf { it.isNotEmpty() }?.let { put("message", it) }
+                }
+            }
+            "SEND_MESSAGE" -> when {
+                // "(text|message) saying/that <body>" → body only, recipient unknown
+                match.groupValues.size == 2 && match.value.lowercase().let {
+                    it.startsWith("text saying") || it.startsWith("text that") ||
+                        it.startsWith("message saying") || it.startsWith("message that")
+                } -> mapOf("message" to (match.groupValues.getOrNull(1)?.trim() ?: ""))
+                // "send this to <recipient>" → recipient + screen-content marker
+                match.value.lowercase().startsWith("send this to ") -> mapOf(
+                    "channel" to "sms",
                     "recipient" to (match.groupValues.getOrNull(1)?.trim() ?: ""),
                     "message" to "<screen>"
                 )

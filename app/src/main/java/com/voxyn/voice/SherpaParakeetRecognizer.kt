@@ -61,6 +61,8 @@ class SherpaParakeetRecognizer(
     @Volatile private var audioRecord: AudioRecord? = null
     private val audioRecordLock = Any()
     private var vad: Vad? = null
+    private var echoCanceler: android.media.audiofx.AcousticEchoCanceler? = null
+    private var noiseSuppressor: android.media.audiofx.NoiseSuppressor? = null
 
     override fun start(listener: SpeechRecognizerEngine.Listener): Boolean {
         if (isRunning || audioRecord != null || job?.isCompleted == false) return false
@@ -122,16 +124,28 @@ class SherpaParakeetRecognizer(
                     throw IllegalStateException("Another recognizer still owns the microphone")
                 }
                 record.startRecording()
+                if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                    throw IllegalStateException("AudioRecord failed to enter recording state")
+                }
             }
 
             VoxynLogger.i("ASR: command capture started", "ASR")
             var startTime = SystemClock.elapsedRealtime()
             var speechNotified = false
+            var consecutiveReadFailures = 0
             val buffer = ShortArray(CHUNK_SAMPLES)
 
             while (isActive && isRunning) {
             val read = record.read(buffer, 0, buffer.size)
-            if (read <= 0) continue
+            if (read <= 0) {
+                consecutiveReadFailures++
+                if (read < 0 || consecutiveReadFailures >= 30) {
+                    throw IllegalStateException("Microphone read stalled (code=$read)")
+                }
+                delay(15L)
+                continue
+            }
+            consecutiveReadFailures = 0
             val now = SystemClock.elapsedRealtime()
 
             val samples = FloatArray(read) { buffer[it] / 32768.0f }
@@ -215,9 +229,9 @@ class SherpaParakeetRecognizer(
             provider = "cpu"
             sileroVadModelConfig = SileroVadModelConfig().apply {
                 model = modelManager.file("silero_vad.onnx").absolutePath
-                threshold = 0.5f
+                threshold = 0.58f
                 minSilenceDuration = 0.45f
-                minSpeechDuration = 0.15f
+                minSpeechDuration = 0.20f
                 maxSpeechDuration = 10f
                 windowSize = 512
             }
@@ -249,13 +263,13 @@ class SherpaParakeetRecognizer(
         } else {
             runCatching {
                 if (android.media.audiofx.AcousticEchoCanceler.isAvailable()) {
-                    android.media.audiofx.AcousticEchoCanceler.create(record.audioSessionId)?.apply {
+                    echoCanceler = android.media.audiofx.AcousticEchoCanceler.create(record.audioSessionId)?.apply {
                         enabled = true
                         VoxynLogger.i("AcousticEchoCanceler enabled on mic session", "ASR")
                     }
                 }
                 if (android.media.audiofx.NoiseSuppressor.isAvailable()) {
-                    android.media.audiofx.NoiseSuppressor.create(record.audioSessionId)?.apply {
+                    noiseSuppressor = android.media.audiofx.NoiseSuppressor.create(record.audioSessionId)?.apply {
                         enabled = true
                         VoxynLogger.i("NoiseSuppressor enabled on mic session", "ASR")
                     }
@@ -268,6 +282,10 @@ class SherpaParakeetRecognizer(
     }.getOrNull()
 
     private fun releaseAudioRecord(): Boolean = synchronized(audioRecordLock) {
+        try { echoCanceler?.release() } catch (_: Exception) {}
+        echoCanceler = null
+        try { noiseSuppressor?.release() } catch (_: Exception) {}
+        noiseSuppressor = null
         val record = audioRecord ?: return@synchronized true
         try {
             if (record.recordingState == AudioRecord.RECORDSTATE_RECORDING) record.stop()

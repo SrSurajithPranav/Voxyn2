@@ -36,10 +36,10 @@ class SpeakerVerifier(private val repository: SpeakerProfileRepository) {
 
     companion object {
         const val EMBEDDING_DIM = 32
-        const val SIMILARITY_THRESHOLD = 0.65f
-        const val MEDIA_PLAYING_THRESHOLD = 0.75f
+        const val SIMILARITY_THRESHOLD = 0.72f
+        const val MEDIA_PLAYING_THRESHOLD = 0.82f
         const val MIN_SAMPLES = 3200 // 200 ms at 16 kHz
-        const val MIN_RMS_ENERGY = 100.0f
+        const val MIN_RMS_ENERGY = 160.0f
         const val MAX_CLIPPING_RATIO = 0.15f
         private const val SAMPLE_RATE = 16000
         private const val FRAME_SIZE = 256

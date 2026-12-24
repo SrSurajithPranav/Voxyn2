@@ -50,9 +50,11 @@ class VoiceInputService : Service() {
         const val ACTION_STOP_LISTENING  = "com.voxyn.voice.STOP_LISTENING"
         const val ACTION_BOOT_RECOVERY = "com.voxyn.voice.BOOT_RECOVERY"
         const val EXTRA_SESSION_ID       = "com.voxyn.voice.SESSION_ID"
+        const val EXTRA_ACTIVATE_MODE    = "com.voxyn.voice.ACTIVATE_MODE"
         const val CHANNEL_ID             = "voxyn_voice"
         const val NOTIFICATION_ID        = 3002
         private const val RECOGNIZER_STOP_TIMEOUT_MS = 1_500L
+        private const val ECHO_TAIL_SETTLE_MS = 450L
     }
 
     private val scope       = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -158,19 +160,41 @@ class VoiceInputService : Service() {
                 mainHandler.postDelayed({ if (!terminalUnavailable && VoiceBootState.canRecover(this)) beginListening() }, VoxynConstants.START_DELAY_MS)
             }
             ACTION_START_LISTENING -> {
-                stopping = true
-                stopListeningInternal()
                 if (!VoiceBootState.explicitStart(this)) {
                     VoxynLogger.e("Could not persist explicit listening start", tag = "VOICE")
                     stopSelf()
                     return START_NOT_STICKY
                 }
+                val activateNow = intent.getBooleanExtra(EXTRA_ACTIVATE_MODE, false)
+                if (activateNow) {
+                    listeningMode = ListeningMode.ACTIVE
+                }
                 terminalUnavailable = false
                 stopping = false
-                val sid = intent?.getStringExtra(EXTRA_SESSION_ID)
+
+                // If capture is already healthy, update mode/label in-place instead of
+                // tearing down AudioRecord and risking a ProcessMicrophoneLease race.
+                if (isListening && activeEngine?.isRunning == true) {
+                    updateNotification(modeNotificationText())
+                    val islandState = if (listeningMode == ListeningMode.ACTIVE) com.voxyn.overlay.IslandState.LISTENING else com.voxyn.overlay.IslandState.IDLE
+                    val overlayLabel = if (listeningMode == ListeningMode.ACTIVE) "LISTENING" else "IDLE"
+                    islandSurfaceStore.setVoiceState(islandState, modeStatusLabel())
+                    OverlayService.instance?.setState(overlayLabel, modeStatusLabel())
+                    return START_STICKY
+                }
+
+                val previous = activeEngine
+                stopListeningInternal()
+                val sid = intent.getStringExtra(EXTRA_SESSION_ID)
                 currentSessionId = if (!sid.isNullOrBlank()) sid else coordinator.onWakeDetected()
-                VoxynLogger.i("ACTION_START_LISTENING received (session: $currentSessionId)", "VOICE")
-                mainHandler.postDelayed({ beginListening() }, VoxynConstants.START_DELAY_MS)
+                VoxynLogger.i("ACTION_START_LISTENING received (session: $currentSessionId, active=$activateNow)", "VOICE")
+                scope.launch {
+                    previous?.let { awaitRecognizerRelease(it, RECOGNIZER_STOP_TIMEOUT_MS) }
+                    awaitTtsAndEchoTail()
+                    mainHandler.post {
+                        if (!stopping && !micPausedForCall) beginListening()
+                    }
+                }
             }
             null -> {
                 if (terminalUnavailable || !VoiceBootState.canRecover(this)) {
@@ -212,10 +236,17 @@ class VoiceInputService : Service() {
 
     private fun beginListening() {
         if (stopping || terminalUnavailable || isListening || micPausedForCall || !VoiceBootState.canRecover(this)) return
+        if (tts.isSpeaking() || tts.msSinceSpeechEnded() < ECHO_TAIL_SETTLE_MS) {
+            scope.launch {
+                awaitTtsAndEchoTail()
+                mainHandler.post {
+                    if (!stopping && !micPausedForCall && !isListening) beginListening()
+                }
+            }
+            return
+        }
         isListening = true
         updateNotification(modeNotificationText())
-
-        requestAudioFocus()
 
         if (currentSessionId.isBlank() || coordinator.getState() == SessionState.IDLE) {
             currentSessionId = coordinator.onWakeDetected()
@@ -262,7 +293,8 @@ class VoiceInputService : Service() {
                     val overlayLabel = if (listeningMode == ListeningMode.ACTIVE) "LISTENING" else "IDLE"
                     islandSurfaceStore.setVoiceState(islandState, modeStatusLabel())
                     OverlayService.instance?.setState(overlayLabel, modeStatusLabel())
-                    attachAudioEffects(audioSessionIdFor(fallbackEngine))
+                    val fallbackSid = audioSessionIdFor(fallbackEngine)
+                    if (fallbackSid > 0) attachAudioEffects(fallbackSid)
                     diagnostics.recordFallback("Primary recognizer start returned false")
                     VoxynLogger.i("Command listening started via fallback (${fallbackEngine::class.simpleName})", "VOICE")
                 }
@@ -275,10 +307,8 @@ class VoiceInputService : Service() {
         OverlayService.instance?.setState(overlayLabel, modeStatusLabel())
         coordinator.onListeningStarted(currentSessionId, recognizerEngine::class.simpleName ?: "Engine")
 
-        // Phase 1: Attach hardware audio effects to the active audio session.
-        // getAudioSessionId() is available on SherpaParakeetRecognizer and
-        // VoskCommandRecognizer — fall back gracefully if the method is absent.
-        attachAudioEffects(audioSessionIdFor(recognizerEngine))
+        val sid = audioSessionIdFor(recognizerEngine)
+        if (sid > 0) attachAudioEffects(sid)
 
         VoxynLogger.i("Listening active mode=$listeningMode (${recognizerEngine::class.simpleName})", "VOICE")
     }
@@ -288,6 +318,16 @@ class VoiceInputService : Service() {
             is VoskCommandRecognizer    -> recognizerEngine.getAudioSessionId()
             else                        -> -1
         }
+
+    private fun computeRms(samples: ShortArray?): Float {
+        if (samples == null || samples.isEmpty()) return 0f
+        var sum = 0.0
+        for (s in samples) {
+            val v = s.toDouble()
+            sum += v * v
+        }
+        return kotlin.math.sqrt(sum / samples.size).toFloat()
+    }
 
     private fun createEngineListener(
         sessionId: String,
@@ -323,15 +363,32 @@ class VoiceInputService : Service() {
         override fun onResult(text: String, audioDurationMs: Long, inferenceMs: Long, audioSamples: ShortArray?) {
             mainHandler.post {
                 if (!isCurrentCapture()) return@post
+                if (SelfEchoGuard.isSelfEcho(text, tts.lastSpokenText, tts.msSinceSpeechEnded(), tts.isSpeaking())) {
+                    VoxynLogger.i("Dropped self-echo transcript: \"$text\"", "VOICE")
+                    islandSurfaceStore.clearCapture(captureId, message = modeStatusLabel())
+                    activeCaptureId = null
+                    releaseAndRearm(delayMs = VoxynConstants.MIC_SETTLE_MS)
+                    return@post
+                }
+
                 islandSurfaceStore.setVoiceState(com.voxyn.overlay.IslandState.VERIFYING, "Verifying speaker")
-                val audioManager = getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
-                val isMediaPlaying = audioManager?.isMusicActive == true
+                val am = getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+                val isMediaPlaying = am?.isMusicActive == true
                 val gateOutcome = coordinator.onSpeechResult(sessionId, text, audioDurationMs, audioSamples, isMediaPlaying)
                 val profiles = speakerProfileRepository.getAllProfiles()
                 val isAuthorized = when (gateOutcome) {
                     is com.voxyn.security.GateResult.Authorized -> {
-                        // If profiles are enrolled, ONLY respond if the speaker is the owner!
-                        if (profiles.isNotEmpty()) gateOutcome.isOwner else true
+                        if (profiles.isNotEmpty()) {
+                            gateOutcome.isOwner
+                        } else if (isMediaPlaying && listeningMode == ListeningMode.ACTIVE) {
+                            // Without an enrolled voice profile, guard against phone/TV media bleeding
+                            // into ACTIVE commands by requiring either an explicit wake prefix or clear speech.
+                            val decisionPreview = WakeModePolicy.evaluate(ListeningMode.STANDBY, text)
+                            decisionPreview !is WakeDecision.IgnoreInStandby ||
+                                (audioDurationMs >= 450L && computeRms(audioSamples) >= 320f)
+                        } else {
+                            true
+                        }
                     }
                     else -> false
                 }
@@ -485,6 +542,17 @@ class VoiceInputService : Service() {
         }
     }
 
+    private suspend fun awaitTtsAndEchoTail() {
+        val deadline = System.currentTimeMillis() + VoxynConstants.PIPELINE_MAX_WAIT_MS
+        while (!stopping && System.currentTimeMillis() < deadline && tts.isSpeaking()) {
+            delay(50L)
+        }
+        val remainingEcho = ECHO_TAIL_SETTLE_MS - tts.msSinceSpeechEnded()
+        if (remainingEcho > 0L) {
+            delay(remainingEcho)
+        }
+    }
+
     private fun releaseAndSpeakThenRearm(spokenText: String) {
         val previousEngine = activeEngine
         activeEngine = null
@@ -498,7 +566,7 @@ class VoiceInputService : Service() {
         scope.launch {
             previousEngine?.let { awaitRecognizerRelease(it, RECOGNIZER_STOP_TIMEOUT_MS) }
             tts.speakAndWait(spokenText)
-            delay(VoxynConstants.MIC_SETTLE_MS)
+            awaitTtsAndEchoTail()
             mainHandler.post {
                 if (!stopping && !micPausedForCall) beginListening()
             }
@@ -514,11 +582,10 @@ class VoiceInputService : Service() {
                 }
             }
             val deadline = System.currentTimeMillis() + VoxynConstants.PIPELINE_MAX_WAIT_MS
-            while (System.currentTimeMillis() < deadline && (engine.isProcessing() || tts.isSpeaking())) {
+            while (!stopping && System.currentTimeMillis() < deadline && (engine.isProcessing() || tts.isSpeaking())) {
                 delay(50L)
             }
-            // Apply MIC_SETTLE_MS before re-arming AudioRecord to avoid HAL race conditions after TTS.
-            delay(VoxynConstants.MIC_SETTLE_MS)
+            awaitTtsAndEchoTail()
             mainHandler.post {
                 if (stopping || micPausedForCall) return@post
                 coordinator.onSessionEnded()

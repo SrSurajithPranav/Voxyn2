@@ -113,6 +113,8 @@ class VoskCommandRecognizer(
     private var scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     @Volatile private var audioRecord: AudioRecord? = null
     private val audioRecordLock = Any()
+    private var echoCanceler: android.media.audiofx.AcousticEchoCanceler? = null
+    private var noiseSuppressor: android.media.audiofx.NoiseSuppressor? = null
 
     override fun start(listener: SpeechRecognizerEngine.Listener): Boolean {
         if (isRunning || audioRecord != null || job?.isCompleted == false) return false
@@ -162,6 +164,9 @@ class VoskCommandRecognizer(
                     throw IllegalStateException("Another recognizer still owns the microphone")
                 }
                 record.startRecording()
+                if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                    throw IllegalStateException("AudioRecord failed to enter recording state")
+                }
             }
 
         VoxynLogger.i("ASR: Vosk fallback capture started (8s silence timeout)", "ASR")
@@ -170,6 +175,7 @@ class VoskCommandRecognizer(
         var hadSpeech = false
         var finalText: String? = null
         var lastPartial = ""
+        var consecutiveReadFailures = 0
         val buffer = ShortArray(
             AudioRecord.getMinBufferSize(
                 SAMPLE_RATE,
@@ -181,7 +187,15 @@ class VoskCommandRecognizer(
 
         while (isActive && isRunning) {
             val read = record.read(buffer, 0, buffer.size)
-            if (read <= 0) continue
+            if (read <= 0) {
+                consecutiveReadFailures++
+                if (read < 0 || consecutiveReadFailures >= 30) {
+                    throw IllegalStateException("Microphone read stalled (code=$read)")
+                }
+                delay(15L)
+                continue
+            }
+            consecutiveReadFailures = 0
             val now = System.currentTimeMillis()
 
             var energy = 0.0
@@ -304,13 +318,13 @@ class VoskCommandRecognizer(
         } else {
             runCatching {
                 if (android.media.audiofx.AcousticEchoCanceler.isAvailable()) {
-                    android.media.audiofx.AcousticEchoCanceler.create(record.audioSessionId)?.apply {
+                    echoCanceler = android.media.audiofx.AcousticEchoCanceler.create(record.audioSessionId)?.apply {
                         enabled = true
                         VoxynLogger.i("AcousticEchoCanceler enabled on mic session", "ASR")
                     }
                 }
                 if (android.media.audiofx.NoiseSuppressor.isAvailable()) {
-                    android.media.audiofx.NoiseSuppressor.create(record.audioSessionId)?.apply {
+                    noiseSuppressor = android.media.audiofx.NoiseSuppressor.create(record.audioSessionId)?.apply {
                         enabled = true
                         VoxynLogger.i("NoiseSuppressor enabled on mic session", "ASR")
                     }
@@ -323,6 +337,10 @@ class VoskCommandRecognizer(
     }.getOrNull()
 
     private fun releaseAudioRecord(): Boolean = synchronized(audioRecordLock) {
+        try { echoCanceler?.release() } catch (_: Exception) {}
+        echoCanceler = null
+        try { noiseSuppressor?.release() } catch (_: Exception) {}
+        noiseSuppressor = null
         val record = audioRecord ?: return@synchronized true
         try {
             if (record.recordingState == AudioRecord.RECORDSTATE_RECORDING) record.stop()

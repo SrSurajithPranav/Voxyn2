@@ -68,4 +68,36 @@ class ContactResolverTest {
         val res = resolver.resolve("RAHUL KUMAR")
         assertTrue(res is ContactResolution.Unique)
     }
+
+    @Test
+    fun `amma resolves via family synonym group to mom`() {
+        val res = resolver.resolve("amma")
+        assertTrue(res is ContactResolution.Unique)
+        res as ContactResolution.Unique
+        assertEquals("mom", res.displayName)
+    }
+
+    @Test
+    fun `half name prefix resolves to matching contact`() {
+        val localResolver = ContactResolver(
+            FakeContactStore(
+                listOf(
+                    "surajith pranav" to "+919876500001",
+                    "amma" to "+919876500002",
+                    "amma" to "+919876500002" // duplicate WhatsApp/Google row
+                )
+            )
+        )
+        val half = localResolver.resolve("sura")
+        assertTrue(half is ContactResolution.Unique)
+        assertEquals("surajith pranav", (half as ContactResolution.Unique).displayName)
+
+        val amma = localResolver.resolve("amma")
+        assertTrue(amma is ContactResolution.Unique)
+        assertEquals("amma", (amma as ContactResolution.Unique).displayName)
+
+        val near = localResolver.resolve("ama")
+        assertTrue(near is ContactResolution.Unique)
+        assertEquals("amma", (near as ContactResolution.Unique).displayName)
+    }
 }

@@ -47,7 +47,8 @@ private class PipelineGenerationElement(private val value: Long) : ThreadContext
 private data class ContactClarificationState(
     val intent: IntentResult,
     val candidates: List<Pair<String, String>>,
-    val askedFor: String
+    val askedFor: String,
+    val attempts: Int = 0
 )
 
 private data class MessageDraftState(
@@ -55,7 +56,8 @@ private data class MessageDraftState(
     val phone: String?,
     val message: String?,
     val channel: String,
-    val action: String
+    val action: String,
+    val attempts: Int = 0
 )
 
 private data class ExecutedStep(val step: ActionStep, val result: String)
@@ -392,23 +394,42 @@ class VoxynEngine(
     private suspend fun resolveContactsForIntent(intent: IntentResult): IntentResult? {
         val name = (intent.params["recipient"] ?: intent.params["contact"] ?: "").trim()
         if (name.isBlank()) return intent
-        return when (val resolution = contactResolver.resolve(name)) {
+        var resolution = contactResolver.resolve(name)
+        var resolvedIntent = intent
+
+        // If "send whatsapp to Sri Ram" split a multi-word contact name into recipient="Sri", message="Ram",
+        // try resolving the combined phrase as the contact before failing.
+        val trailingMsg = intent.params["message"]?.trim().orEmpty()
+        if (resolution is ContactResolution.NotFound && trailingMsg.isNotEmpty() && !trailingMsg.contains(' ')) {
+            val combined = "$name $trailingMsg"
+            val combinedRes = contactResolver.resolve(combined)
+            if (combinedRes !is ContactResolution.NotFound) {
+                resolution = combinedRes
+                val trimmedParams = intent.params.toMutableMap()
+                trimmedParams.remove("message")
+                if (trimmedParams.containsKey("recipient")) trimmedParams["recipient"] = combined
+                else trimmedParams["contact"] = combined
+                resolvedIntent = intent.copy(params = trimmedParams)
+            }
+        }
+
+        return when (resolution) {
             is ContactResolution.Unique -> {
-                val params = intent.params.toMutableMap()
+                val params = resolvedIntent.params.toMutableMap()
                 params["contact"] = resolution.displayName
                 params["phone"] = resolution.phoneNumber
                 if (params.containsKey("recipient")) params["recipient"] = resolution.displayName
                 VoxynLogger.i(
-                    "COMMUNICATION: recipient=${resolution.displayName} phone=${resolution.phoneNumber} action=${intent.action} status=RESOLVED",
+                    "COMMUNICATION: recipient=${resolution.displayName} phone=${resolution.phoneNumber} action=${resolvedIntent.action} status=RESOLVED",
                     "ENGINE"
                 )
-                intent.copy(params = params)
+                resolvedIntent.copy(params = params)
             }
             is ContactResolution.Ambiguous -> {
-                pendingClarification = ContactClarificationState(intent, resolution.candidates, name)
+                pendingClarification = ContactClarificationState(resolvedIntent, resolution.candidates, name)
                 val prompt = "I found ${resolution.candidates.size} contacts named $name. Which one?"
                 tts.speak(prompt)
-                conversationSession.updateLastTurn(intent.action, prompt)
+                conversationSession.updateLastTurn(resolvedIntent.action, prompt)
                 setOverlay("CLARIFICATION", "Which contact?")
                 emit(PipelineEvent.ClarificationRequired(resolution.candidates.map { it.first }))
                 null
@@ -416,7 +437,7 @@ class VoxynEngine(
             ContactResolution.NotFound -> {
                 val prompt = "I couldn't find a contact named $name."
                 tts.speak(prompt)
-                conversationSession.updateLastTurn(intent.action, prompt)
+                conversationSession.updateLastTurn(resolvedIntent.action, prompt)
                 setOverlay("ERROR", "Contact not found")
                 emit(PipelineEvent.ClarificationRequired(listOf("Contact not found: $name")))
                 null
@@ -427,7 +448,22 @@ class VoxynEngine(
     private suspend fun runContactClarification(perceived: String) {
         val state = pendingClarification ?: return
         val normalized = perceived.trim().lowercase()
-        val matched = state.candidates.firstOrNull {
+        if (isNoVariant(normalized) || normalized == "forget it") {
+            pendingClarification = null
+            val prompt = "Cancelled."
+            tts.speak(prompt)
+            conversationSession.updateLastTurn("CANCELLED", prompt)
+            setOverlay("IDLE")
+            emit(PipelineEvent.PipelineComplete)
+            return
+        }
+        val ordinalIndex = when (normalized) {
+            "1", "one", "first", "the first one", "first one" -> 0
+            "2", "two", "second", "the second one", "second one" -> 1
+            "3", "three", "third", "the third one", "third one" -> 2
+            else -> null
+        }
+        val matched = ordinalIndex?.let { state.candidates.getOrNull(it) } ?: state.candidates.firstOrNull {
             it.first.lowercase() == normalized ||
                 it.first.lowercase().contains(normalized) ||
                 normalized.contains(it.first.lowercase())
@@ -443,7 +479,7 @@ class VoxynEngine(
                 continuePipeline(buildResolvedIntent(state.intent, res.displayName, res.phoneNumber), null, perceived)
             }
             is ContactResolution.Ambiguous -> {
-                pendingClarification = ContactClarificationState(state.intent, res.candidates, perceived)
+                pendingClarification = ContactClarificationState(state.intent, res.candidates, perceived, attempts = state.attempts + 1)
                 val prompt = "I found ${res.candidates.size} contacts named $perceived. Which one?"
                 tts.speak(prompt)
                 conversationSession.updateLastTurn(state.intent.action, prompt)
@@ -451,11 +487,21 @@ class VoxynEngine(
                 emit(PipelineEvent.ClarificationRequired(res.candidates.map { it.first }))
             }
             ContactResolution.NotFound -> {
-                val prompt = "I still couldn't find a contact named $perceived. Say the full name."
-                tts.speak(prompt)
-                conversationSession.updateLastTurn(state.intent.action, prompt)
-                setOverlay("ERROR", "Contact not found")
-                emit(PipelineEvent.ClarificationRequired(listOf("Contact not found: $perceived")))
+                if (state.attempts >= 1) {
+                    pendingClarification = null
+                    val prompt = "I couldn't find a contact named $perceived. Contact lookup cancelled."
+                    tts.speak(prompt)
+                    conversationSession.updateLastTurn(state.intent.action, prompt)
+                    setOverlay("IDLE")
+                    emit(PipelineEvent.PipelineComplete)
+                } else {
+                    pendingClarification = state.copy(attempts = state.attempts + 1)
+                    val prompt = "I still couldn't find a contact named $perceived. Say the full name, or say cancel."
+                    tts.speak(prompt)
+                    conversationSession.updateLastTurn(state.intent.action, prompt)
+                    setOverlay("ERROR", "Contact not found")
+                    emit(PipelineEvent.ClarificationRequired(listOf("Contact not found: $perceived")))
+                }
             }
         }
     }
@@ -501,6 +547,16 @@ class VoxynEngine(
 
     private suspend fun runMessageDraft(perceived: String) {
         val draft = pendingDraft ?: return
+        val normalized = perceived.trim().lowercase()
+        if (isNoVariant(normalized) || normalized == "forget it") {
+            pendingDraft = null
+            val prompt = "Cancelled."
+            tts.speak(prompt)
+            conversationSession.updateLastTurn("CANCELLED", prompt)
+            setOverlay("IDLE")
+            emit(PipelineEvent.PipelineComplete)
+            return
+        }
         if (draft.recipient == null) {
             when (val res = contactResolver.resolve(perceived)) {
                 is ContactResolution.Unique -> {
@@ -517,11 +573,21 @@ class VoxynEngine(
                     emit(PipelineEvent.ClarificationRequired(res.candidates.map { it.first }))
                 }
                 ContactResolution.NotFound -> {
-                    val prompt = "I couldn't find a contact named $perceived. Try again."
-                    tts.speak(prompt)
-                    conversationSession.updateLastTurn("SEND_MESSAGE", prompt)
-                    setOverlay("ERROR", "Contact not found")
-                    emit(PipelineEvent.ClarificationRequired(listOf("Contact not found: $perceived")))
+                    if (draft.attempts >= 1) {
+                        pendingDraft = null
+                        val prompt = "I couldn't find a contact named $perceived. Message cancelled."
+                        tts.speak(prompt)
+                        conversationSession.updateLastTurn("SEND_MESSAGE", prompt)
+                        setOverlay("IDLE")
+                        emit(PipelineEvent.PipelineComplete)
+                    } else {
+                        pendingDraft = draft.copy(attempts = draft.attempts + 1)
+                        val prompt = "I couldn't find a contact named $perceived. Say the name again or say cancel."
+                        tts.speak(prompt)
+                        conversationSession.updateLastTurn("SEND_MESSAGE", prompt)
+                        setOverlay("ERROR", "Contact not found")
+                        emit(PipelineEvent.ClarificationRequired(listOf("Contact not found: $perceived")))
+                    }
                 }
             }
             return

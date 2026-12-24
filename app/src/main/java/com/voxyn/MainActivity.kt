@@ -239,9 +239,10 @@ class MainActivity : ComponentActivity() {
             startForegroundService(
                 Intent(this, VoiceInputService::class.java).apply {
                     action = VoiceInputService.ACTION_START_LISTENING
+                    putExtra(VoiceInputService.EXTRA_ACTIVATE_MODE, true)
                 }
             )
-            VoxynLogger.i("Mic button pressed — sent ACTION_START_LISTENING to VoiceInputService", "MAIN")
+            VoxynLogger.i("Mic button pressed — sent ACTION_START_LISTENING (ACTIVE) to VoiceInputService", "MAIN")
         } catch (e: Exception) {
             VoxynLogger.e("Voice input start failed: ${e.message}", tag = "MAIN")
             Toast.makeText(this, "Couldn't start voice: ${e.message}", Toast.LENGTH_LONG).show()

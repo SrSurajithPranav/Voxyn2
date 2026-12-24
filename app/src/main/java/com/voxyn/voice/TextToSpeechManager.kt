@@ -63,6 +63,10 @@ class TextToSpeechManager(context: Context, private val diagnostics: VoiceDiagno
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private val isCurrentlySpeaking = AtomicBoolean(false)
+    private val speechQueuedOrActive = AtomicBoolean(false)
+    private val lastSpeechEndedAtMs = AtomicLong(0L)
+    @Volatile var lastSpokenText: String = ""
+        private set
     private val requestLedger = TtsRequestLedger()
     private val utteranceSequence = AtomicLong()
     private val activeUtteranceId = AtomicReference<String?>(null)
@@ -104,6 +108,7 @@ class TextToSpeechManager(context: Context, private val diagnostics: VoiceDiagno
                 VoxynLogger.e("TTS init failed: $status", tag = "TTS")
                 diagnostics?.recordFailure("TTS initialization failed: status=$status")
                 state.set(transitionTtsState(state.get(), TtsInitEvent.FAILED))
+                speechQueuedOrActive.set(false)
                 pendingSpeech = null
                 pendingCallback?.let { callback -> mainHandler.post { callback(TtsSpeakResult.ERROR) } }
                 pendingCallback = null
@@ -192,6 +197,8 @@ class TextToSpeechManager(context: Context, private val diagnostics: VoiceDiagno
                 cancelWatchdog()
                 watchdogOwnership.cancel(utteranceId)
                 isCurrentlySpeaking.set(false)
+                speechQueuedOrActive.set(false)
+                lastSpeechEndedAtMs.set(System.currentTimeMillis())
                 OverlayService.instance?.setSpeechActive(false)
                 VoxynLogger.d("TTS completed: $utteranceId", "TTS")
                 resolveRequest(utteranceId, TtsSpeakResult.COMPLETED)
@@ -229,6 +236,8 @@ class TextToSpeechManager(context: Context, private val diagnostics: VoiceDiagno
             return
         }
         TtsRequestMode.QUEUE -> {
+            speechQueuedOrActive.set(true)
+            lastSpokenText = sanitizeForSpeech(text)
             pendingCallback?.let { callback -> mainHandler.post { callback(TtsSpeakResult.CANCELLED) } }
             pendingSpeech = text
             pendingCallback = onComplete
@@ -263,16 +272,18 @@ class TextToSpeechManager(context: Context, private val diagnostics: VoiceDiagno
         isCurrentlySpeaking.set(false)
         OverlayService.instance?.setSpeechActive(false)
         completeCallbacks(TtsSpeakResult.CANCELLED)
-        val utteranceId = "voxyn_${utteranceSequence.incrementAndGet()}"
-        activeUtteranceId.set(utteranceId)
-        if (onComplete != null) {
-            requestLedger.register(utteranceId) { result -> mainHandler.post { onComplete(result) } }
-        }
         val cleanText = sanitizeForSpeech(text)
         if (cleanText.isBlank()) {
-            activeUtteranceId.compareAndSet(utteranceId, null)
-            resolveRequest(utteranceId, TtsSpeakResult.COMPLETED)
+            speechQueuedOrActive.set(false)
+            onComplete?.let { cb -> mainHandler.post { cb(TtsSpeakResult.COMPLETED) } }
             return
+        }
+        val utteranceId = "voxyn_${utteranceSequence.incrementAndGet()}"
+        activeUtteranceId.set(utteranceId)
+        speechQueuedOrActive.set(true)
+        lastSpokenText = cleanText
+        if (onComplete != null) {
+            requestLedger.register(utteranceId) { result -> mainHandler.post { onComplete(result) } }
         }
         VoxynLogger.i("TTS: \"$cleanText\"", "TTS")
         val watchdogTask = Runnable { onUtteranceTimeout(utteranceId) }
@@ -309,7 +320,15 @@ class TextToSpeechManager(context: Context, private val diagnostics: VoiceDiagno
             .trim()
     }
 
-    fun isSpeaking(): Boolean = isCurrentlySpeaking.get() || (tts?.isSpeaking == true)
+    fun isSpeaking(): Boolean =
+        speechQueuedOrActive.get() || isCurrentlySpeaking.get() || (tts?.isSpeaking == true)
+
+    fun msSinceSpeechEnded(): Long {
+        if (isSpeaking()) return 0L
+        val endedAt = lastSpeechEndedAtMs.get()
+        if (endedAt <= 0L) return Long.MAX_VALUE
+        return (System.currentTimeMillis() - endedAt).coerceAtLeast(0L)
+    }
 
     fun stop() {
         synchronized(stateLock) {
@@ -317,6 +336,8 @@ class TextToSpeechManager(context: Context, private val diagnostics: VoiceDiagno
         completeCallbacks(TtsSpeakResult.CANCELLED)
         activeUtteranceId.set(null)
         isCurrentlySpeaking.set(false)
+        speechQueuedOrActive.set(false)
+        if (lastSpokenText.isNotEmpty()) lastSpeechEndedAtMs.set(System.currentTimeMillis())
         OverlayService.instance?.setSpeechActive(false)
         try { tts?.stop() } catch (e: Exception) {
             VoxynLogger.w("TTS stop failed: ${e.message}", "TTS")
@@ -329,6 +350,7 @@ class TextToSpeechManager(context: Context, private val diagnostics: VoiceDiagno
         synchronized(stateLock) {
             if (state.get() == InitializationState.SHUTDOWN) return
             state.set(transitionTtsState(state.get(), TtsInitEvent.SHUTDOWN))
+            speechQueuedOrActive.set(false)
             pendingSpeech = null
             pendingCallback?.let { callback -> mainHandler.post { callback(TtsSpeakResult.CANCELLED) } }
             pendingCallback = null
@@ -342,6 +364,8 @@ class TextToSpeechManager(context: Context, private val diagnostics: VoiceDiagno
         if (!activeUtteranceId.compareAndSet(id, null)) return
         cancelWatchdog()
         isCurrentlySpeaking.set(false)
+        speechQueuedOrActive.set(false)
+        lastSpeechEndedAtMs.set(System.currentTimeMillis())
         OverlayService.instance?.setSpeechActive(false)
         VoxynLogger.w("TTS utterance error ($reason): $id", "TTS")
         resolveRequest(id, TtsSpeakResult.ERROR)
@@ -351,6 +375,8 @@ class TextToSpeechManager(context: Context, private val diagnostics: VoiceDiagno
         if (!watchdogOwnership.claimTimeout(id) || !activeUtteranceId.compareAndSet(id, null)) return
         watchdog = null
         isCurrentlySpeaking.set(false)
+        speechQueuedOrActive.set(false)
+        lastSpeechEndedAtMs.set(System.currentTimeMillis())
         OverlayService.instance?.setSpeechActive(false)
         VoxynLogger.w("TTS timeout; stopping stuck utterance $id", "TTS")
         diagnostics?.recordFailure("TTS utterance timeout: $id")
