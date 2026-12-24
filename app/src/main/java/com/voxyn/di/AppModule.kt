@@ -112,7 +112,7 @@ val appModule = module {
     single { MessageComposer(androidContext(), get()) }
 
     // ─── Voice & TTS ───────────────────────────────────────────────────────────
-    single { VoiceDiagnosticsManager() }
+    single { VoiceDiagnosticsManager(tempDir = java.io.File(androidContext().cacheDir, "voxyn_diagnostics")) }
     single { VoiceSessionCoordinator(get(), get()) }
     single { TextToSpeechManager(androidContext(), get()) }
     single { ConversationSession() }

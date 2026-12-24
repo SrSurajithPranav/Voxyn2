@@ -1,6 +1,7 @@
 package com.voxyn.voice
 
 import com.voxyn.utils.VoxynLogger
+import java.io.File
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
@@ -27,22 +28,35 @@ data class VoiceDiagnosticSnapshot(
     val failureReason: String = ""
 )
 
-class VoiceDiagnosticsManager {
+class VoiceDiagnosticsManager(
+    private val tempDir: File? = null,
+    private val ttlMs: Long = DEFAULT_TEMP_TTL_MS,
+    private val clockMs: () -> Long = System::currentTimeMillis
+) {
 
     companion object {
         private const val MAX_LOG_EVENTS = 50
+        const val DEFAULT_TEMP_TTL_MS = 60L * 60L * 1000L // 1 hour
+        private const val TEMP_PREFIX = "diag_"
+        private const val TEMP_SUFFIX = ".tmp"
     }
 
     private val sessionCounter = AtomicLong(0)
     private val currentSnapshot = AtomicReference(VoiceDiagnosticSnapshot())
     private val eventHistory = ConcurrentLinkedQueue<String>()
 
+    init {
+        purgeExpiredTempFiles()
+    }
+
     fun startSession(engineName: String): String {
-        val id = "vses_${System.currentTimeMillis()}_${sessionCounter.incrementAndGet()}"
+        purgeExpiredTempFiles()
+        val now = clockMs()
+        val id = "vses_${now}_${sessionCounter.incrementAndGet()}"
         currentSnapshot.set(
             VoiceDiagnosticSnapshot(
                 sessionId = id,
-                timestampMs = System.currentTimeMillis(),
+                timestampMs = now,
                 activeEngine = engineName,
                 micState = "CAPTURING",
                 wakeState = "WAKE_TRIGGERED"
@@ -53,13 +67,14 @@ class VoiceDiagnosticsManager {
     }
 
     fun recordEvent(event: String) {
-        val timestamp = System.currentTimeMillis()
+        val timestamp = clockMs()
         val entry = "[$timestamp] $event"
         eventHistory.add(entry)
         while (eventHistory.size > MAX_LOG_EVENTS) {
             eventHistory.poll()
         }
         VoxynLogger.d("DIAG: $event", "VOXYN::DIAG")
+        purgeExpiredTempFiles()
     }
 
     fun recordAudioQuality(durationMs: Long, rmsDb: Float, clipping: Boolean) {
@@ -160,6 +175,67 @@ class VoiceDiagnosticsManager {
             appendLine("--- Event History (last ${eventHistory.size}) ---")
             eventHistory.forEach { appendLine(it) }
             appendLine("======================================")
+        }.also { report ->
+            saveTempReport(report)
         }
+    }
+
+    /**
+     * Saves the sanitized report into app-private cache storage as a `.tmp` file
+     * and deletes any temp files older than [ttlMs] (default: 1 hour).
+     */
+    fun saveTempReport(content: String): File? {
+        val dir = tempDir ?: return null
+        return runCatching {
+            purgeExpiredTempFiles()
+            if (!dir.exists()) dir.mkdirs()
+            val now = clockMs()
+            val file = File(dir, "$TEMP_PREFIX${now}_${sessionCounter.incrementAndGet()}$TEMP_SUFFIX")
+            file.writeText(content, Charsets.UTF_8)
+            file.setLastModified(now)
+            file
+        }.onFailure {
+            VoxynLogger.w("Failed to save temp diagnostic report: ${it.message}", "VOXYN::DIAG")
+        }.getOrNull()
+    }
+
+    /** Deletes any diagnostic `.tmp` files whose age exceeds [ttlMs] (default 1 hour). */
+    fun purgeExpiredTempFiles(): Int {
+        val dir = tempDir ?: return 0
+        if (!dir.exists()) return 0
+        val cutoff = clockMs() - ttlMs
+        var deleted = 0
+        dir.listFiles()?.forEach { file ->
+            if (file.isFile && file.name.startsWith(TEMP_PREFIX) && file.name.endsWith(TEMP_SUFFIX)) {
+                if (file.lastModified() <= cutoff) {
+                    if (file.delete()) deleted++
+                }
+            }
+        }
+        return deleted
+    }
+
+    /** Returns non-expired temp diagnostic files ordered newest first. */
+    fun activeTempFiles(): List<File> {
+        purgeExpiredTempFiles()
+        val dir = tempDir ?: return emptyList()
+        if (!dir.exists()) return emptyList()
+        return dir.listFiles()
+            ?.filter { it.isFile && it.name.startsWith(TEMP_PREFIX) && it.name.endsWith(TEMP_SUFFIX) }
+            ?.sortedByDescending { it.lastModified() }
+            ?: emptyList()
+    }
+
+    /** Immediately deletes all temp diagnostic files. */
+    fun clearAllTempFiles(): Int {
+        val dir = tempDir ?: return 0
+        if (!dir.exists()) return 0
+        var deleted = 0
+        dir.listFiles()?.forEach { file ->
+            if (file.isFile && file.name.startsWith(TEMP_PREFIX) && file.name.endsWith(TEMP_SUFFIX)) {
+                if (file.delete()) deleted++
+            }
+        }
+        return deleted
     }
 }
