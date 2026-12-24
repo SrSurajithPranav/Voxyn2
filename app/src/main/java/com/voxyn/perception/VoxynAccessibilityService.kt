@@ -99,17 +99,27 @@ class VoxynAccessibilityService : AccessibilityService() {
         return clickNodeWithFallback(likeNode)
     }
 
-    /** Returns the visible screen text (first 200 chars) or null when unavailable. */
+    /** Returns the visible screen text (first 200 chars, secrets redacted) or null when unavailable. */
     fun currentScreenText(): String? {
         val root = rootInActiveWindow ?: return null
+        if (com.voxyn.security.SensitiveScreenGuard.isBlockedAutomationPackage(root.packageName?.toString())) {
+            return null
+        }
         val text = extractAllText(root).joinToString("\n").trim()
-        return text.takeIf { it.isNotEmpty() }?.take(200)
+        return text.takeIf { it.isNotEmpty() }
+            ?.let { com.voxyn.security.SensitiveScreenGuard.redactSensitiveText(it) }
+            ?.take(200)
     }
 
     fun performRememberThis(): String {
         VoxynLogger.i("A11Y: Performing REMEMBER_THIS (scraping screen text)", "A11Y")
         val root = rootInActiveWindow
-        val textContent = if (root != null) extractAllText(root).joinToString("\n") else "No screen text captured"
+        if (root != null && com.voxyn.security.SensitiveScreenGuard.isBlockedAutomationPackage(root.packageName?.toString())) {
+            VoxynLogger.w("A11Y: Blocked REMEMBER_THIS inside sensitive app", "A11Y")
+            return "Skipped sensitive app screen"
+        }
+        val rawContent = if (root != null) extractAllText(root).joinToString("\n") else "No screen text captured"
+        val textContent = com.voxyn.security.SensitiveScreenGuard.redactSensitiveText(rawContent)
 
         scope.launch {
             if (textContent.isNotBlank() && textContent != "No screen text captured") {

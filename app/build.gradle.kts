@@ -11,8 +11,8 @@ android {
         applicationId = "com.voxyn"
         minSdk = 26
         targetSdk = 34
-        versionCode = 22
-        versionName = "1.0.21"
+        versionCode = 23
+        versionName = "1.0.22"
         buildConfigField("String", "CLAUDE_API_KEY", "\"\"")
         ndk {
             // The user's device is ARM64; shipping only arm64 keeps the APK small

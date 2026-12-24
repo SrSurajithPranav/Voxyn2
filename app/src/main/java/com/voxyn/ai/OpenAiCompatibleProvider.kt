@@ -106,5 +106,25 @@ You are VOXYN, a concise voice assistant on Android. Always address the user pol
             endpointUrl = "https://api.openai.com/v1/chat/completions",
             model = model
         )
+
+        fun openRouter(
+            apiKey: String,
+            model: String = "meta-llama/llama-3.3-70b-instruct:free"
+        ): OpenAiCompatibleProvider = OpenAiCompatibleProvider(
+            name = "OpenRouter",
+            apiKey = apiKey,
+            endpointUrl = "https://openrouter.ai/api/v1/chat/completions",
+            model = model
+        )
+
+        fun gemini(
+            apiKey: String,
+            model: String = "gemini-2.0-flash"
+        ): OpenAiCompatibleProvider = OpenAiCompatibleProvider(
+            name = "Gemini",
+            apiKey = apiKey,
+            endpointUrl = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+            model = model
+        )
     }
 }

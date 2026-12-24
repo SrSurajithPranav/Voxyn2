@@ -87,6 +87,7 @@ object ContextualMemoryExtractor {
     fun extract(utterance: String, minConfidence: Float = 0.70f): List<ExtractedMemory> {
         val text = utterance.trim()
         if (text.length < 6) return emptyList()
+        if (com.voxyn.security.SensitiveScreenGuard.containsSecret(text)) return emptyList()
 
         val results = mutableListOf<ExtractedMemory>()
         for (rule in rules) {
