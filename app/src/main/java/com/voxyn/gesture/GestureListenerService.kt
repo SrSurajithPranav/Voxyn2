@@ -21,7 +21,7 @@ class GestureListenerService : Service() {
         super.onCreate()
         createChannel()
         startForeground(NOTIF_ID, buildNotification())
-        VoxynLogger.i("GestureListenerService started (stub — Phase 4 builds gestures)", "GESTURE")
+        VoxynLogger.i("GestureListenerService started (opt-in scaffold; gesture detectors pending)", "GESTURE")
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int) = START_STICKY

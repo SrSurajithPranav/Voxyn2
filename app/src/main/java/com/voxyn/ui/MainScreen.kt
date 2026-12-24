@@ -57,6 +57,9 @@ fun MainScreen(
     var showDiagnostics by remember { mutableStateOf(false) }
     var showVoiceProfilesDialog by remember { mutableStateOf(false) }
     var showVoiceSelectorDialog by remember { mutableStateOf(false) }
+    var showOnboardingDialog by remember { mutableStateOf(false) }
+    var showApiKeysDialog by remember { mutableStateOf(false) }
+    val savedApiKeys by viewModel.savedApiKeys.collectAsState()
     val activeVoiceOption by viewModel.activeVoiceOption.collectAsState()
     var selectedVoice by remember { mutableStateOf(viewModel.currentVoice) }
 
@@ -123,6 +126,33 @@ fun MainScreen(
                 }
             }
 
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    onClick = { showOnboardingDialog = true },
+                    modifier = Modifier.weight(1f),
+                    border = BorderStroke(1.dp, VoxynCyan.copy(alpha = 0.35f)),
+                    shape = RoundedCornerShape(8.dp),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
+                ) {
+                    Text("Setup Checklist", color = VoxynCyan, fontSize = 11.sp, maxLines = 1)
+                }
+                OutlinedButton(
+                    onClick = { showApiKeysDialog = true },
+                    modifier = Modifier.weight(1f),
+                    border = BorderStroke(1.dp, Color(0xFFCE93D8).copy(alpha = 0.45f)),
+                    shape = RoundedCornerShape(8.dp),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
+                ) {
+                    val configuredCount = savedApiKeys.values.count { it }
+                    val keyLabel = if (configuredCount == 0) "AI Keys (BYOK)" else "AI Keys ($configuredCount saved)"
+                    Text(keyLabel, color = Color(0xFFCE93D8), fontSize = 11.sp, maxLines = 1)
+                }
+            }
+
             LocalAiPanel(
                 state = localAi,
                 asrState = asrState,
@@ -141,6 +171,23 @@ fun MainScreen(
                 },
                 onStartVoiceInput = onStartVoiceInput,
                 onInterrupt = { viewModel.interrupt() }
+            )
+        }
+
+        if (showOnboardingDialog) {
+            OnboardingChecklistDialog(
+                localModelPresent = localAi.modelPresent,
+                parakeetModelPresent = asrState.modelPresent,
+                onDismiss = { showOnboardingDialog = false }
+            )
+        }
+
+        if (showApiKeysDialog) {
+            ApiKeysDialog(
+                savedProviders = savedApiKeys,
+                onSaveKey = { providerId, key -> viewModel.saveApiKey(providerId, key) },
+                onClearKey = { providerId -> viewModel.clearApiKey(providerId) },
+                onDismiss = { showApiKeysDialog = false }
             )
         }
 

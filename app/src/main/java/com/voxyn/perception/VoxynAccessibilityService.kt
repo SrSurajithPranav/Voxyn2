@@ -89,30 +89,14 @@ class VoxynAccessibilityService : AccessibilityService() {
 
     fun performSendCurrentMessage(): Boolean {
         VoxynLogger.i("A11Y: Performing SEND_CURRENT_MESSAGE", "A11Y")
-        val root = rootInActiveWindow ?: return false
-        val sendNode = findNodeByTextOrId(root, listOf("send", "submit", "post"))
-        if (sendNode != null) {
-            var target: AccessibilityNodeInfo? = sendNode
-            while (target != null && !target.isClickable) {
-                target = target.parent
-            }
-            return target?.performAction(AccessibilityNodeInfo.ACTION_CLICK) ?: sendNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-        }
-        return false
+        val sendNode = findNodeWithRetry(listOf("send", "submit", "post")) ?: return false
+        return clickNodeWithFallback(sendNode)
     }
 
     fun performLikeCurrent(): Boolean {
         VoxynLogger.i("A11Y: Performing LIKE_CURRENT", "A11Y")
-        val root = rootInActiveWindow ?: return false
-        val likeNode = findNodeByTextOrId(root, listOf("like", "thumbs up", "favorite", "upvote"))
-        if (likeNode != null) {
-            var target: AccessibilityNodeInfo? = likeNode
-            while (target != null && !target.isClickable) {
-                target = target.parent
-            }
-            return target?.performAction(AccessibilityNodeInfo.ACTION_CLICK) ?: likeNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-        }
-        return false
+        val likeNode = findNodeWithRetry(listOf("like", "thumbs up", "favorite", "upvote")) ?: return false
+        return clickNodeWithFallback(likeNode)
     }
 
     /** Returns the visible screen text (first 200 chars) or null when unavailable. */
@@ -177,16 +161,51 @@ class VoxynAccessibilityService : AccessibilityService() {
 
     fun performClickByText(query: String): Boolean {
         VoxynLogger.i("A11Y: Performing CLICK_BY_TEXT '$query'", "A11Y")
-        val root = rootInActiveWindow ?: return false
-        val node = findNodeByTextOrId(root, listOf(query.lowercase())) ?: return false
+        val node = findNodeWithRetry(listOf(query.lowercase())) ?: return false
+        return clickNodeWithFallback(node)
+    }
+
+    // ─── Helpers ──────────────────────────────────────────────────────
+
+    private fun clickNodeWithFallback(node: AccessibilityNodeInfo): Boolean {
         var target: AccessibilityNodeInfo? = node
         while (target != null && !target.isClickable) {
             target = target.parent
         }
-        return target?.performAction(AccessibilityNodeInfo.ACTION_CLICK) ?: node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        val clicked = target?.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            ?: node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        if (clicked) return true
+
+        // Fallback: dispatch a tap gesture at the center of the node bounds.
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.N) return false
+        val bounds = android.graphics.Rect()
+        (target ?: node).getBoundsInScreen(bounds)
+        if (bounds.isEmpty) return false
+        val x = bounds.centerX().toFloat()
+        val y = bounds.centerY().toFloat()
+        val path = android.graphics.Path().apply { moveTo(x, y) }
+        val stroke = android.accessibilityservice.GestureDescription.StrokeDescription(path, 0L, 50L)
+        val gesture = android.accessibilityservice.GestureDescription.Builder()
+            .addStroke(stroke)
+            .build()
+        VoxynLogger.i("A11Y: ACTION_CLICK failed, falling back to gesture tap ($x, $y)", "A11Y")
+        return dispatchGesture(gesture, null, null)
     }
 
-    // ─── Helpers ──────────────────────────────────────────────────────
+    private fun findNodeWithRetry(
+        terms: List<String>,
+        delaysMs: LongArray = longArrayOf(0L, 50L, 100L, 200L, 300L, 500L)
+    ): AccessibilityNodeInfo? {
+        for (delay in delaysMs) {
+            if (delay > 0L) {
+                try { Thread.sleep(delay) } catch (_: InterruptedException) { return null }
+            }
+            val root = rootInActiveWindow ?: continue
+            val match = findNodeByTextOrId(root, terms)
+            if (match != null) return match
+        }
+        return null
+    }
 
     private fun findScrollableNode(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
         if (node.isScrollable) return node
@@ -199,6 +218,9 @@ class VoxynAccessibilityService : AccessibilityService() {
     }
 
     private fun findNodeByTextOrId(node: AccessibilityNodeInfo, terms: List<String>): AccessibilityNodeInfo? {
+        // Ignore VOXYN's own overlay window nodes when scanning target apps.
+        if (node.packageName?.toString() == packageName) return null
+
         val text = node.text?.toString()?.lowercase() ?: ""
         val desc = node.contentDescription?.toString()?.lowercase() ?: ""
         val viewId = node.viewIdResourceName?.lowercase() ?: ""
@@ -218,6 +240,8 @@ class VoxynAccessibilityService : AccessibilityService() {
     }
 
     private fun extractAllText(node: AccessibilityNodeInfo): List<String> {
+        if (node.packageName?.toString() == packageName) return emptyList()
+
         val list = mutableListOf<String>()
         val text = node.text?.toString()?.trim()
         if (!text.isNullOrEmpty()) list.add(text)

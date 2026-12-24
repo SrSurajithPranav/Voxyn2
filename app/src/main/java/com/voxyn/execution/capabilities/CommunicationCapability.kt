@@ -100,6 +100,8 @@ class CommunicationCapability(
         if (name.isBlank() && params["phone"].isNullOrBlank()) {
             return PhaseResult.Failure("Recipient is missing")
         }
+        val groundingFailure = verifyMessageGrounding(message, params["rawPrompt"])
+        if (groundingFailure != null) return groundingFailure
 
         val phone = params["phone"] ?: when (val res = contactResolver.resolve(name)) {
             is ContactResolution.Unique -> res.phoneNumber
@@ -116,6 +118,8 @@ class CommunicationCapability(
     private suspend fun sendWhatsApp(params: Map<String, String>): PhaseResult<String> {
         val name = params["recipient"] ?: params["contact"] ?: ""
         val message = params["message"] ?: ""
+        val groundingFailure = verifyMessageGrounding(message, params["rawPrompt"])
+        if (groundingFailure != null) return groundingFailure
 
         val phone = params["phone"] ?: when (val res = contactResolver.resolve(name)) {
             is ContactResolution.Unique -> res.phoneNumber
@@ -123,6 +127,17 @@ class CommunicationCapability(
         }
 
         return composer.composeWhatsApp(phone, message)
+    }
+
+    private fun verifyMessageGrounding(message: String, rawPrompt: String?): PhaseResult.Failure? {
+        if (rawPrompt.isNullOrBlank() || message.isBlank()) return null
+        if (com.voxyn.communication.MessageGrounding.isOwnWords(message, rawPrompt)) return null
+        val ungrounded = com.voxyn.communication.MessageGrounding.ungroundedTokens(message, rawPrompt)
+        VoxynLogger.w("Blocked ungrounded outgoing message tokens=$ungrounded", "CAPABILITY")
+        return PhaseResult.Failure(
+            "I can only send the exact words you spoke. Please repeat your message.",
+            canFallback = false
+        )
     }
 
     private suspend fun contactLookup(params: Map<String, String>): PhaseResult<String> {

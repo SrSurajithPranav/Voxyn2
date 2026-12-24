@@ -21,6 +21,22 @@ android {
         }
     }
 
+    flavorDimensions += "distribution"
+    productFlavors {
+        create("powerUser") {
+            dimension = "distribution"
+            buildConfigField("boolean", "PLAY_SAFE_DISTRIBUTION", "false")
+            buildConfigField("boolean", "DIRECT_SMS_ALLOWED", "true")
+            buildConfigField("boolean", "ALLOW_EXTERNAL_STORAGE_BACKUP", "true")
+        }
+        create("playSafe") {
+            dimension = "distribution"
+            buildConfigField("boolean", "PLAY_SAFE_DISTRIBUTION", "true")
+            buildConfigField("boolean", "DIRECT_SMS_ALLOWED", "false")
+            buildConfigField("boolean", "ALLOW_EXTERNAL_STORAGE_BACKUP", "false")
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false

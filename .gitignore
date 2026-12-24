@@ -23,6 +23,7 @@ local.properties
 
 # Logs
 *.log
+voxyn-crash*.txt
 
 # OS
 .DS_Store

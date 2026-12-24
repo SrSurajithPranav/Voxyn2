@@ -48,7 +48,8 @@ class VoxynViewModel(
     private val tts: TextToSpeechManager? = null,
     private val diagnostics: VoiceDiagnosticsManager? = null,
     private val speakerRepo: SpeakerProfileRepository? = null,
-    private val enrollmentManager: VoiceEnrollmentManager? = null
+    private val enrollmentManager: VoiceEnrollmentManager? = null,
+    private val secureKeyStore: com.voxyn.security.SecureKeyStore? = null
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(VoxynUiState())
@@ -56,6 +57,28 @@ class VoxynViewModel(
 
     private val _localAi = MutableStateFlow(LocalAiUiState())
     val localAi: StateFlow<LocalAiUiState> = _localAi.asStateFlow()
+
+    private val _savedApiKeys = MutableStateFlow(snapshotSavedKeys())
+    val savedApiKeys: StateFlow<Map<String, Boolean>> = _savedApiKeys.asStateFlow()
+
+    private fun snapshotSavedKeys(): Map<String, Boolean> = mapOf(
+        com.voxyn.security.SecureKeyStore.PROVIDER_GROQ to
+            (secureKeyStore?.hasKey(com.voxyn.security.SecureKeyStore.PROVIDER_GROQ) == true),
+        com.voxyn.security.SecureKeyStore.PROVIDER_CLAUDE to
+            (secureKeyStore?.hasKey(com.voxyn.security.SecureKeyStore.PROVIDER_CLAUDE) == true),
+        com.voxyn.security.SecureKeyStore.PROVIDER_OPENAI to
+            (secureKeyStore?.hasKey(com.voxyn.security.SecureKeyStore.PROVIDER_OPENAI) == true)
+    )
+
+    fun saveApiKey(providerId: String, apiKey: String) {
+        secureKeyStore?.saveKey(providerId, apiKey)
+        _savedApiKeys.value = snapshotSavedKeys()
+    }
+
+    fun clearApiKey(providerId: String) {
+        secureKeyStore?.removeKey(providerId)
+        _savedApiKeys.value = snapshotSavedKeys()
+    }
 
     private val _storagePrompt = MutableStateFlow(false)
     val storagePrompt: StateFlow<Boolean> = _storagePrompt.asStateFlow()

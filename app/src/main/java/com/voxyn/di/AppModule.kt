@@ -95,9 +95,11 @@ val appModule = module {
         )
     }
     single { MemoryRepository(androidContext()) }
+    single { com.voxyn.memory.LearnedCommandStore() }
     single { ContextEngine(androidContext()) }
 
     // ─── Security & Speaker Verification ─────────────────────────────────────────
+    single { com.voxyn.security.SecureKeyStore(androidContext()) }
     single { SpeakerProfileRepository(androidContext()) }
     single { SpeakerVerifier(get()) }
     single { CommandVerificationGate(get(), get()) }
@@ -135,8 +137,21 @@ val appModule = module {
     single { LocalModelManager(androidContext()) }
     single<com.voxyn.ai.AiProvider> { LocalLlmProvider(androidContext(), get()) }
 
-    // ─── Hybrid general intelligence: local → web → cloud ───────────────────────
+    // ─── Hybrid general intelligence: local → web → cloud (fallback chain) ──────
     single<com.voxyn.ai.GeneralQueryResolver> {
+        val secureKeys = get<com.voxyn.security.SecureKeyStore>()
+        val cloudProviders = buildList<com.voxyn.ai.AiProvider> {
+            secureKeys.getKey(com.voxyn.security.SecureKeyStore.PROVIDER_GROQ)
+                ?.let { add(com.voxyn.ai.OpenAiCompatibleProvider.groq(it)) }
+            (secureKeys.getKey(com.voxyn.security.SecureKeyStore.PROVIDER_CLAUDE)
+                ?: BuildConfig.CLAUDE_API_KEY.takeIf { it.isNotBlank() })
+                ?.let { add(ClaudeGeneralProvider(it)) }
+            secureKeys.getKey(com.voxyn.security.SecureKeyStore.PROVIDER_OPENAI)
+                ?.let { add(com.voxyn.ai.OpenAiCompatibleProvider.openAi(it)) }
+        }
+        val cloudChain = cloudProviders.takeIf { it.isNotEmpty() }?.let {
+            com.voxyn.ai.ProviderFallbackChain(it)
+        }
         HybridGeneralResolver(
             localLlm        = get(),
             localKnowledge  = get(),
@@ -147,7 +162,7 @@ val appModule = module {
             weather         = get(),
             distance        = get(),
             session         = get(),
-            cloud           = BuildConfig.CLAUDE_API_KEY.takeIf { it.isNotBlank() }?.let { ClaudeGeneralProvider(it) }
+            cloud           = cloudChain
         )
     }
 
@@ -207,7 +222,8 @@ val appModule = module {
             worldTimeProvider = get(),
             generalQuery     = get(),
             localKnowledge   = get(),
-            claudeResolver = BuildConfig.CLAUDE_API_KEY.takeIf { it.isNotBlank() }?.let { ClaudeIntentResolver(it) },
+            claudeResolver = (get<com.voxyn.security.SecureKeyStore>().getKey(com.voxyn.security.SecureKeyStore.PROVIDER_CLAUDE)
+                ?: BuildConfig.CLAUDE_API_KEY.takeIf { it.isNotBlank() })?.let { ClaudeIntentResolver(it) },
             modeEngine     = get(),
             contactResolver = get(),
             islandSurfaceStore = get()
@@ -223,7 +239,8 @@ val appModule = module {
             tts = get(),
             diagnostics = get(),
             speakerRepo = get(),
-            enrollmentManager = get()
+            enrollmentManager = get(),
+            secureKeyStore = get()
         )
     }
 }
