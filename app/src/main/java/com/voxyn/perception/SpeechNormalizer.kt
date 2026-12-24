@@ -63,6 +63,67 @@ class SpeechNormalizer(private val appNameResolver: AppNameResolver) {
                 patterns = listOf(
                     Regex("\\b(?:twitter|tweeter|twatter)\\b")
                 )
+            ),
+            PhoneticRule(
+                canonical = "location",
+                patterns = listOf(
+                    Regex("\\b(?:lo\\s*cation|low\\s*cation|no\\s*cation|locate\\s*in|loca\\s*tion)\\b"),
+                    Regex("\\block\\s*up\\b")
+                )
+            ),
+            PhoneticRule(
+                canonical = "mobile data",
+                patterns = listOf(
+                    Regex("\\b(?:mobile\\s*date|mobile\\s*day\\s*ta|mob\\s*data|cellular\\s*date|mobile\\s*deta)\\b")
+                )
+            ),
+            PhoneticRule(
+                canonical = "hotspot",
+                patterns = listOf(
+                    Regex("\\b(?:hot\\s*spot|hot\\s*sport|heart\\s*spot|pots\\s*pot)\\b")
+                )
+            ),
+            PhoneticRule(
+                canonical = "airplane mode",
+                patterns = listOf(
+                    Regex("\\b(?:aero\\s*plane\\s*mode|aeroplane\\s*mode|air\\s*plane\\s*mode|flight\\s*mode)\\b")
+                )
+            ),
+            PhoneticRule(
+                canonical = "do not disturb",
+                patterns = listOf(
+                    Regex("\\b(?:dnd|d\\s*and\\s*d|d\\s*n\\s*d|don't\\s*disturb)\\b")
+                )
+            ),
+            PhoneticRule(
+                canonical = "auto rotate",
+                patterns = listOf(
+                    Regex("\\b(?:auto\\s*rotation|screen\\s*rotation|rotate\\s*screen|auto\\s*rotate)\\b")
+                )
+            ),
+            PhoneticRule(
+                canonical = "battery saver",
+                patterns = listOf(
+                    Regex("\\b(?:power\\s*saver|power\\s*saving|battery\\s*saving)\\b")
+                )
+            ),
+            PhoneticRule(
+                canonical = "wifi",
+                patterns = listOf(
+                    Regex("\\b(?:wi\\s*fi|why\\s*fi|why\\s*fly)\\b")
+                )
+            ),
+            PhoneticRule(
+                canonical = "bluetooth",
+                patterns = listOf(
+                    Regex("\\b(?:blue\\s*tooth|blue\\s*truth|blue\\s*to)\\b")
+                )
+            ),
+            PhoneticRule(
+                canonical = "flashlight",
+                patterns = listOf(
+                    Regex("\\b(?:flash\\s*light|flashing\\s*light)\\b")
+                )
             )
         )
     }

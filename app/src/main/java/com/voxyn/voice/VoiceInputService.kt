@@ -88,6 +88,14 @@ class VoiceInputService : Service() {
     @Volatile private var isListening = false
     @Volatile private var stopping    = false
     @Volatile private var terminalUnavailable = false
+    @Volatile private var listeningMode: ListeningMode = ListeningMode.STANDBY
+
+    private fun modeStatusLabel(): String =
+        if (listeningMode == ListeningMode.ACTIVE) "Listening" else "Say Hey VOXYN"
+
+    private fun modeNotificationText(): String =
+        if (listeningMode == ListeningMode.ACTIVE) "VOXYN — Active (say 'turn off' to sleep)"
+        else "VOXYN — Standby (say 'Hey VOXYN')"
 
     override fun onCreate() {
         super.onCreate()
@@ -205,7 +213,7 @@ class VoiceInputService : Service() {
     private fun beginListening() {
         if (stopping || terminalUnavailable || isListening || micPausedForCall || !VoiceBootState.canRecover(this)) return
         isListening = true
-        updateNotification("VOXYN — Always On")
+        updateNotification(modeNotificationText())
 
         requestAudioFocus()
 
@@ -250,8 +258,10 @@ class VoiceInputService : Service() {
                         return@post
                     }
                     coordinator.onListeningStarted(sessionId, fallbackEngine::class.simpleName ?: "Fallback")
-                    islandSurfaceStore.setVoiceState(com.voxyn.overlay.IslandState.LISTENING)
-                    OverlayService.instance?.setState("LISTENING")
+                    val islandState = if (listeningMode == ListeningMode.ACTIVE) com.voxyn.overlay.IslandState.LISTENING else com.voxyn.overlay.IslandState.IDLE
+                    val overlayLabel = if (listeningMode == ListeningMode.ACTIVE) "LISTENING" else "IDLE"
+                    islandSurfaceStore.setVoiceState(islandState, modeStatusLabel())
+                    OverlayService.instance?.setState(overlayLabel, modeStatusLabel())
                     attachAudioEffects(audioSessionIdFor(fallbackEngine))
                     diagnostics.recordFallback("Primary recognizer start returned false")
                     VoxynLogger.i("Command listening started via fallback (${fallbackEngine::class.simpleName})", "VOICE")
@@ -259,8 +269,10 @@ class VoiceInputService : Service() {
             }
             return
         }
-        islandSurfaceStore.setVoiceState(com.voxyn.overlay.IslandState.LISTENING)
-        OverlayService.instance?.setState("LISTENING")
+        val islandState = if (listeningMode == ListeningMode.ACTIVE) com.voxyn.overlay.IslandState.LISTENING else com.voxyn.overlay.IslandState.IDLE
+        val overlayLabel = if (listeningMode == ListeningMode.ACTIVE) "LISTENING" else "IDLE"
+        islandSurfaceStore.setVoiceState(islandState, modeStatusLabel())
+        OverlayService.instance?.setState(overlayLabel, modeStatusLabel())
         coordinator.onListeningStarted(currentSessionId, recognizerEngine::class.simpleName ?: "Engine")
 
         // Phase 1: Attach hardware audio effects to the active audio session.
@@ -268,7 +280,7 @@ class VoiceInputService : Service() {
         // VoskCommandRecognizer — fall back gracefully if the method is absent.
         attachAudioEffects(audioSessionIdFor(recognizerEngine))
 
-        VoxynLogger.i("Always-listening active (${recognizerEngine::class.simpleName})", "VOICE")
+        VoxynLogger.i("Listening active mode=$listeningMode (${recognizerEngine::class.simpleName})", "VOICE")
     }
 
     private fun audioSessionIdFor(recognizerEngine: SpeechRecognizerEngine): Int = when (recognizerEngine) {
@@ -293,7 +305,7 @@ class VoiceInputService : Service() {
         }
 
         override fun onPartial(text: String) {
-            if (!mayShowPartial || !isCurrentCapture()) return
+            if (!mayShowPartial || listeningMode != ListeningMode.ACTIVE || !isCurrentCapture()) return
             val normalized = text.trim().take(120)
             val now = android.os.SystemClock.uptimeMillis()
             if (normalized.isEmpty() || normalized == lastPartial || now - lastPartialAt < 120L) return
@@ -322,23 +334,47 @@ class VoiceInputService : Service() {
                     else -> false
                 }
 
-                if (isAuthorized) {
-                    islandSurfaceStore.setFinalTranscript(captureId, text)
-                    activeCaptureId = null
-                    handleResult(text)
-                } else {
-                    VoxynLogger.w("Voice command rejected or unverified speaker — silently dropping (no sound, no display)", "VOICE")
-                    // If voice not recognized, won't say or show anything!
+                if (!isAuthorized) {
+                    VoxynLogger.w("Voice command rejected or unverified speaker — silently dropping", "VOICE")
                     islandSurfaceStore.clearCapture(captureId, message = "Voice not verified")
                     activeCaptureId = null
-                    coordinator.onSessionEnded()
-                    currentSessionId = ""
-                    isListening = false
-                    activeEngine?.stop()
-                    activeEngine = null
-                    releaseAudioEffects()
-                    releaseAudioFocus()
-                    mainHandler.postDelayed({ if (!stopping) beginListening() }, VoxynConstants.MIC_SETTLE_MS)
+                    releaseAndRearm(delayMs = VoxynConstants.MIC_SETTLE_MS)
+                    return@post
+                }
+
+                when (val decision = WakeModePolicy.evaluate(listeningMode, text)) {
+                    WakeDecision.IgnoreInStandby -> {
+                        VoxynLogger.i("Standby ignored utterance (waiting for 'Hey VOXYN'): \"$text\"", "VOICE")
+                        islandSurfaceStore.clearCapture(captureId, message = modeStatusLabel())
+                        activeCaptureId = null
+                        releaseAndRearm(delayMs = VoxynConstants.MIC_SETTLE_MS)
+                    }
+                    WakeDecision.WakeOnly -> {
+                        listeningMode = ListeningMode.ACTIVE
+                        VoxynLogger.i("Wake phrase detected — entering ACTIVE mode", "VOICE")
+                        islandSurfaceStore.setFinalTranscript(captureId, "Listening")
+                        activeCaptureId = null
+                        releaseAndSpeakThenRearm("Listening, Sir.")
+                    }
+                    is WakeDecision.WakeAndExecute -> {
+                        listeningMode = ListeningMode.ACTIVE
+                        VoxynLogger.i("Wake phrase + command detected — entering ACTIVE mode: \"${decision.command}\"", "VOICE")
+                        islandSurfaceStore.setFinalTranscript(captureId, decision.command)
+                        activeCaptureId = null
+                        handleResult(decision.command)
+                    }
+                    is WakeDecision.ExecuteActive -> {
+                        islandSurfaceStore.setFinalTranscript(captureId, decision.command)
+                        activeCaptureId = null
+                        handleResult(decision.command)
+                    }
+                    WakeDecision.EnterStandby -> {
+                        listeningMode = ListeningMode.STANDBY
+                        VoxynLogger.i("Sleep/turn-off phrase detected — returning to STANDBY mode", "VOICE")
+                        islandSurfaceStore.setFinalTranscript(captureId, "Standby")
+                        activeCaptureId = null
+                        releaseAndSpeakThenRearm("Going to standby. Say Hey VOXYN to wake me.")
+                    }
                 }
             }
         }
@@ -413,35 +449,80 @@ class VoiceInputService : Service() {
     }
 
     private fun handleResult(text: String) {
-        isListening = false
-        activeEngine?.stop()
+        val previousEngine = activeEngine
         activeEngine = null
+        isListening = false
+        captureCallbackEpoch.advance()
+        releaseAudioEffects()
         releaseAudioFocus()
         islandSurfaceStore.setVoiceState(com.voxyn.overlay.IslandState.PROCESSING, "Processing command")
         consecutiveFailures = 0
         updateNotification("Processing: \"$text\"...")
 
-        VoxynLogger.i("Executing command: \"$text\"", "VOICE")
+        VoxynLogger.i("Executing command (mode=$listeningMode): \"$text\"", "VOICE")
         session.addTurn(ConversationTurn(userInput = text, action = "", response = ""))
         engine.process(text)
-        waitForEngineThenContinue()
+        waitForEngineThenContinue(previousEngine)
     }
 
-    private fun waitForEngineThenContinue() {
+    private fun releaseAndRearm(delayMs: Long) {
+        val previousEngine = activeEngine
+        activeEngine = null
+        isListening = false
+        captureCallbackEpoch.advance()
+        releaseAudioEffects()
+        releaseAudioFocus()
+        coordinator.onSessionEnded()
+        currentSessionId = ""
         scope.launch {
+            previousEngine?.let { awaitRecognizerRelease(it, RECOGNIZER_STOP_TIMEOUT_MS) }
+            delay(delayMs)
+            mainHandler.post {
+                if (!stopping && !micPausedForCall) beginListening()
+            }
+        }
+    }
+
+    private fun releaseAndSpeakThenRearm(spokenText: String) {
+        val previousEngine = activeEngine
+        activeEngine = null
+        isListening = false
+        captureCallbackEpoch.advance()
+        releaseAudioEffects()
+        releaseAudioFocus()
+        coordinator.onSessionEnded()
+        currentSessionId = ""
+        updateNotification(modeNotificationText())
+        scope.launch {
+            previousEngine?.let { awaitRecognizerRelease(it, RECOGNIZER_STOP_TIMEOUT_MS) }
+            tts.speakAndWait(spokenText)
+            delay(VoxynConstants.MIC_SETTLE_MS)
+            mainHandler.post {
+                if (!stopping && !micPausedForCall) beginListening()
+            }
+        }
+    }
+
+    private fun waitForEngineThenContinue(previousEngine: SpeechRecognizerEngine?) {
+        scope.launch {
+            previousEngine?.let {
+                val releaseOutcome = awaitRecognizerRelease(it, RECOGNIZER_STOP_TIMEOUT_MS)
+                if (!releaseOutcome.released) {
+                    VoxynLogger.w("Previous recognizer slow to release: ${releaseOutcome.reason}", "VOICE")
+                }
+            }
             val deadline = System.currentTimeMillis() + VoxynConstants.PIPELINE_MAX_WAIT_MS
             while (System.currentTimeMillis() < deadline && (engine.isProcessing() || tts.isSpeaking())) {
                 delay(200L)
             }
-            // Phase 1: Apply MIC_SETTLE_MS before re-arming the AudioRecord
-            // session to avoid HAL race conditions after TTS playback finishes.
+            // Apply MIC_SETTLE_MS before re-arming AudioRecord to avoid HAL race conditions after TTS.
             delay(VoxynConstants.MIC_SETTLE_MS)
             mainHandler.post {
-                if (stopping) return@post
+                if (stopping || micPausedForCall) return@post
                 coordinator.onSessionEnded()
                 currentSessionId = ""
-                VoxynLogger.i("Command execution complete — resuming continuous listening", "VOICE")
-                updateNotification("VOXYN — Always On")
+                VoxynLogger.i("Command complete — re-arming listener (mode=$listeningMode)", "VOICE")
+                updateNotification(modeNotificationText())
                 beginListening()
             }
         }
@@ -449,13 +530,24 @@ class VoiceInputService : Service() {
 
     private fun handleSilence(reason: String) {
         if (stopping) return
-        isListening = false
-        activeEngine?.stop()
+        val previousEngine = activeEngine
         activeEngine = null
+        isListening = false
+        captureCallbackEpoch.advance()
         releaseAudioEffects()
         releaseAudioFocus()
-        OverlayService.instance?.setState("RECOVERING", "Listening again")
-        mainHandler.postDelayed({ if (!stopping) beginListening() }, VoxynConstants.SILENCE_REARM_DELAY_MS)
+        if (listeningMode == ListeningMode.ACTIVE) {
+            OverlayService.instance?.setState("LISTENING", modeStatusLabel())
+        } else {
+            OverlayService.instance?.setState("IDLE", modeStatusLabel())
+        }
+        scope.launch {
+            previousEngine?.let { awaitRecognizerRelease(it, RECOGNIZER_STOP_TIMEOUT_MS) }
+            delay(VoxynConstants.SILENCE_REARM_DELAY_MS)
+            mainHandler.post {
+                if (!stopping && !micPausedForCall) beginListening()
+            }
+        }
     }
 
     private fun markTerminalUnavailable(reason: String, fallbackUsed: Boolean = false) {

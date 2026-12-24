@@ -99,6 +99,34 @@ class IntentRouter {
             Regex("^(?:turn\\s+off|disable|stop)\\s+(?:the\\s+)?(?:personal\\s+)?hotspot$", RegexOption.IGNORE_CASE)
         )),
 
+        IntentDef("LOCATION_ON", 0.95f, listOf(
+            Regex("^(?:turn\\s+on|enable|start|open)\\s+(?:the\\s+)?(?:location|gps)(?:\\s+services?)?$", RegexOption.IGNORE_CASE)
+        )),
+
+        IntentDef("LOCATION_OFF", 0.95f, listOf(
+            Regex("^(?:turn\\s+off|disable|stop)\\s+(?:the\\s+)?(?:location|gps)(?:\\s+services?)?$", RegexOption.IGNORE_CASE)
+        )),
+
+        IntentDef("MOBILE_DATA_ON", 0.95f, listOf(
+            Regex("^(?:turn\\s+on|enable|start)\\s+(?:the\\s+)?(?:mobile|cellular)\\s+data$", RegexOption.IGNORE_CASE)
+        )),
+
+        IntentDef("MOBILE_DATA_OFF", 0.95f, listOf(
+            Regex("^(?:turn\\s+off|disable|stop)\\s+(?:the\\s+)?(?:mobile|cellular)\\s+data$", RegexOption.IGNORE_CASE)
+        )),
+
+        IntentDef("AIRPLANE_ON", 0.95f, listOf(
+            Regex("^(?:turn\\s+on|enable|start)\\s+(?:the\\s+)?(?:airplane|aeroplane|flight)\\s+mode$", RegexOption.IGNORE_CASE)
+        )),
+
+        IntentDef("AIRPLANE_OFF", 0.95f, listOf(
+            Regex("^(?:turn\\s+off|disable|stop)\\s+(?:the\\s+)?(?:airplane|aeroplane|flight)\\s+mode$", RegexOption.IGNORE_CASE)
+        )),
+
+        IntentDef("BATTERY_SAVER_ON", 0.95f, listOf(
+            Regex("^(?:turn\\s+on|enable|start)\\s+(?:the\\s+)?(?:battery|power)\\s+(?:saver|saving)(?:\\s+mode)?$", RegexOption.IGNORE_CASE)
+        )),
+
         IntentDef("READ_SCREEN", 0.94f, listOf(
             Regex("^(?:what(?:'s|\\s+is)\\s+on\\s+(?:my\\s+)?screen|read\\s+(?:the\\s+|my\\s+)?screen|summarize\\s+(?:the\\s+|my\\s+)?screen)$", RegexOption.IGNORE_CASE)
         )),

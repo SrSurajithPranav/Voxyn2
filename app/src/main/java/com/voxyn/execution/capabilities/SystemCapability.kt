@@ -52,7 +52,11 @@ class SystemCapability(
         "OPEN_WIFI_SETTINGS",
         "OPEN_BLUETOOTH_SETTINGS",
         "HOTSPOT_ON",
-        "HOTSPOT_OFF"
+        "HOTSPOT_OFF",
+        "LOCATION_ON",
+        "LOCATION_OFF",
+        "MOBILE_DATA_ON",
+        "MOBILE_DATA_OFF"
     )
 
     override val riskLevel: CapabilityRisk = CapabilityRisk.LOW
@@ -213,6 +217,26 @@ class SystemCapability(
 
                 "AIRPLANE_ON", "AIRPLANE_OFF" -> openAirplaneSettings()
                 "BATTERY_SAVER_ON" -> openBatterySettings()
+                "LOCATION_ON", "LOCATION_OFF" -> {
+                    val intent = Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS).apply {
+                        flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                    }
+                    context.startActivity(intent)
+                    PhaseResult.Success("Location settings opened")
+                }
+                "MOBILE_DATA_ON", "MOBILE_DATA_OFF" -> {
+                    val intent = Intent(Settings.ACTION_DATA_ROAMING_SETTINGS).apply {
+                        flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                    }
+                    try {
+                        context.startActivity(intent)
+                    } catch (_: Exception) {
+                        context.startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS).apply {
+                            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                        })
+                    }
+                    PhaseResult.Success("Mobile data settings opened")
+                }
                 "HOTSPOT_ON", "HOTSPOT_OFF" -> {
                     val intent = Intent(Settings.ACTION_WIRELESS_SETTINGS).apply {
                         flags = Intent.FLAG_ACTIVITY_NEW_TASK

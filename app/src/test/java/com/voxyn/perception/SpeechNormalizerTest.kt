@@ -95,4 +95,16 @@ class SpeechNormalizerTest {
     fun `unknown app name is left as open command`() {
         assertEquals("open zoomly", normalizer.normalize("open zoomly"))
     }
+
+    @Test
+    fun `system toggle mishearings normalize to canonical commands`() {
+        assertEquals("turn on location", normalizer.normalize("turn on lock up"))
+        assertEquals("turn on location", normalizer.normalize("turn on low cation"))
+        assertEquals("turn on mobile data", normalizer.normalize("turn on mobile date"))
+        assertEquals("turn on hotspot", normalizer.normalize("turn on hot sport"))
+        assertEquals("turn on airplane mode", normalizer.normalize("turn on aeroplane mode"))
+        assertEquals("turn on do not disturb", normalizer.normalize("turn on dnd"))
+        assertEquals("turn on auto rotate", normalizer.normalize("turn on screen rotation"))
+        assertEquals("turn on battery saver", normalizer.normalize("turn on power saver"))
+    }
 }

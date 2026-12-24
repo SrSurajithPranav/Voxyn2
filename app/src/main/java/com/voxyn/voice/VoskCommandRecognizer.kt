@@ -39,18 +39,26 @@ class VoskCommandRecognizer(
         private val COMMAND_WORDS = listOf(
             "open", "launch", "start", "stop", "turn", "on", "off", "enable", "disable",
             "set", "change", "adjust", "increase", "decrease", "raise", "lower", "volume",
-            "up", "down", "louder", "quieter", "mute", "silent", "vibrate", "ringer",
+            "up", "down", "louder", "quieter", "mute", "unmute", "silent", "vibrate", "ringer",
             "normal", "mode", "flashlight", "light", "torch", "wifi", "wi", "fi",
             "bluetooth", "brightness", "screen", "screenshot", "capture", "lock", "phone",
-            "call", "message", "messages", "send", "play", "pause", "next", "previous",
-            "music", "song", "track", "navigate", "navigation", "direction", "alarm",
+            "location", "gps", "mobile", "data", "cellular", "internet", "network", "hotspot",
+            "tethering", "airplane", "aeroplane", "flight", "nfc", "sync", "auto", "rotate",
+            "rotation", "portrait", "landscape", "dark", "night", "theme", "battery", "saver",
+            "saving", "power", "level", "percentage", "charge", "charging", "do", "not",
+            "disturb", "dnd", "quiet", "focus", "driving", "workout", "study", "meeting",
+            "morning", "sleep", "wake", "standby", "pause", "resume", "listening", "listen",
+            "bye", "goodbye", "settings", "quick", "recents", "split", "clear", "dismiss",
+            "close", "photo", "picture", "selfie", "video", "record", "camera", "maps",
+            "call", "message", "messages", "send", "whatsapp", "sms", "play", "next", "previous",
+            "music", "song", "track", "navigate", "navigation", "direction", "directions", "alarm",
             "timer", "minute", "minutes", "second", "seconds", "hour", "hours", "clock",
-            "am", "pm", "date", "today", "time", "what", "who", "when", "where", "how",
-            "why", "is", "are", "your", "you", "my", "name", "weather", "hello", "hi",
-            "hey", "thanks", "thank", "welcome", "help", "please", "okay", "yes", "no",
-            "cancel", "go", "back", "home", "scroll", "swipe", "read", "notifications",
-            "remember", "save", "and", "then", "the", "for", "me", "to", "it", "that",
-            "this", "with", "in", "of", "wanna", "want", "voxyn"
+            "am", "pm", "date", "today", "tomorrow", "time", "what", "who", "when", "where", "how",
+            "why", "is", "are", "your", "you", "my", "name", "weather", "news", "hello", "hi",
+            "hey", "thanks", "thank", "welcome", "help", "please", "okay", "ok", "yes", "no",
+            "cancel", "go", "back", "home", "work", "scroll", "swipe", "read", "notifications",
+            "remember", "forget", "save", "and", "then", "the", "for", "me", "to", "it", "that",
+            "this", "with", "in", "of", "from", "wanna", "want", "voxyn"
         )
 
         private val NUMBER_WORDS = listOf(
@@ -62,17 +70,34 @@ class VoskCommandRecognizer(
         )
 
         private val COMMAND_PHRASES = listOf(
+            "hey voxyn", "hi voxyn", "okay voxyn",
+            "turn off", "turn off voxyn", "stop listening", "go to sleep", "sleep voxyn",
             "turn on bluetooth", "turn off bluetooth",
             "turn on wifi", "turn off wifi",
+            "turn on location", "turn off location",
+            "turn on gps", "turn off gps",
+            "turn on mobile data", "turn off mobile data",
+            "turn on cellular data", "turn off cellular data",
+            "turn on hotspot", "turn off hotspot",
+            "turn on airplane mode", "turn off airplane mode",
+            "turn on flight mode", "turn off flight mode",
+            "turn on dark mode", "turn off dark mode",
+            "turn on battery saver", "turn off battery saver",
+            "turn on do not disturb", "turn off do not disturb",
+            "turn on auto rotate", "turn off auto rotate",
+            "turn on nfc", "turn off nfc",
             "turn on flashlight", "turn off flashlight", "turn on torch", "turn off torch",
             "set volume to thirty percent", "set volume to fifty percent", "set volume",
-            "increase volume", "decrease volume", "mute volume",
+            "increase volume", "decrease volume", "mute volume", "unmute volume",
+            "battery percentage", "what is my battery",
             "what is the weather today", "what is the weather", "weather today",
+            "what time is it", "what is the time",
             "open youtube", "open settings", "open camera", "open whatsapp", "open spotify",
-            "take a screenshot", "lock screen", "lock phone",
+            "take a screenshot", "take a photo", "lock screen", "lock phone",
             "play music", "pause music", "next track", "previous track",
             "set a timer", "set an alarm", "stop timer", "cancel alarm",
-            "go back", "go home", "scroll down", "scroll up"
+            "go back", "go home", "scroll down", "scroll up",
+            "read notifications", "clear notifications"
         )
     }
 

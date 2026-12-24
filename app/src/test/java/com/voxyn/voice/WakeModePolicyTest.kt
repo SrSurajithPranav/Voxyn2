@@ -1,0 +1,64 @@
+package com.voxyn.voice
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class WakeModePolicyTest {
+
+    @Test
+    fun `ignores non-wake speech while in standby`() {
+        assertEquals(
+            WakeDecision.IgnoreInStandby,
+            WakeModePolicy.evaluate(ListeningMode.STANDBY, "turn on bluetooth")
+        )
+        assertEquals(
+            WakeDecision.IgnoreInStandby,
+            WakeModePolicy.evaluate(ListeningMode.STANDBY, "what is the weather today")
+        )
+    }
+
+    @Test
+    fun `wakes on hey voxyn and phonetic variants`() {
+        assertEquals(WakeDecision.WakeOnly, WakeModePolicy.evaluate(ListeningMode.STANDBY, "Hey VOXYN"))
+        assertEquals(WakeDecision.WakeOnly, WakeModePolicy.evaluate(ListeningMode.STANDBY, "hey voxin"))
+        assertEquals(WakeDecision.WakeOnly, WakeModePolicy.evaluate(ListeningMode.STANDBY, "hay voxen"))
+        assertEquals(WakeDecision.WakeOnly, WakeModePolicy.evaluate(ListeningMode.STANDBY, "hi vox in"))
+    }
+
+    @Test
+    fun `wakes and immediately executes trailing command`() {
+        val decision = WakeModePolicy.evaluate(ListeningMode.STANDBY, "Hey Voxyn, turn on flashlight")
+        assertTrue(decision is WakeDecision.WakeAndExecute)
+        assertEquals("turn on flashlight", (decision as WakeDecision.WakeAndExecute).command)
+    }
+
+    @Test
+    fun `executes every command directly while active without wake word`() {
+        assertEquals(
+            WakeDecision.ExecuteActive("open YouTube"),
+            WakeModePolicy.evaluate(ListeningMode.ACTIVE, "open YouTube")
+        )
+        assertEquals(
+            WakeDecision.ExecuteActive("increase volume"),
+            WakeModePolicy.evaluate(ListeningMode.ACTIVE, "increase volume")
+        )
+    }
+
+    @Test
+    fun `strips optional repeated hey voxyn prefix while active`() {
+        assertEquals(
+            WakeDecision.ExecuteActive("what time is it"),
+            WakeModePolicy.evaluate(ListeningMode.ACTIVE, "Hey Voxyn what time is it")
+        )
+    }
+
+    @Test
+    fun `enters standby on turn off or sleep phrases`() {
+        assertEquals(WakeDecision.EnterStandby, WakeModePolicy.evaluate(ListeningMode.ACTIVE, "turn off"))
+        assertEquals(WakeDecision.EnterStandby, WakeModePolicy.evaluate(ListeningMode.ACTIVE, "Stop listening"))
+        assertEquals(WakeDecision.EnterStandby, WakeModePolicy.evaluate(ListeningMode.ACTIVE, "go to sleep."))
+        assertEquals(WakeDecision.EnterStandby, WakeModePolicy.evaluate(ListeningMode.ACTIVE, "turn off voxyn"))
+        assertEquals(WakeDecision.EnterStandby, WakeModePolicy.evaluate(ListeningMode.ACTIVE, "bye voxyn"))
+    }
+}
