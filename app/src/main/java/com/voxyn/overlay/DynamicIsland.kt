@@ -68,10 +68,10 @@ class DynamicIsland(
     private var statusText: String = "VOXYN"
 
     // Dimensions (in px)
-    private val heightPx      = (44 * density).toInt()
-    private val cornerRadiusPx = 22f * density
+    private val heightPx      = (46 * density).toInt()
+    private val cornerRadiusPx = 23f * density
     private var currentWidthPx = (160 * density)
-    private val compactHeightPx = (44 * density).toInt()
+    private val compactHeightPx = (46 * density).toInt()
     private val compactWidthPx = (160 * density).toInt()
     private var expanded = false
     private var expandedWidthAnimator: ValueAnimator? = null
@@ -95,8 +95,8 @@ class DynamicIsland(
         color = Color.parseColor("#00E676")
     }
     private val textPaint = android.text.TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        textSize = 17f * density
-        isFakeBoldText = true
+        textSize = 20f * density
+        typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
         color = Color.parseColor("#00E5FF")
         textAlign = Paint.Align.LEFT
     }
@@ -325,7 +325,7 @@ class DynamicIsland(
                     dotPaint.color  = Color.parseColor("#00E676")
                     bgPaint.color   = Color.parseColor("#F2000000")
                     borderPaint.color = Color.parseColor("#3300E5FF")
-                    animateWidth((textPaint.measureText(statusText) + 60f * density).coerceIn(156f * density, screenWidth() * 0.85f))
+                    animateWidth((textPaint.measureText(statusText) + 64f * density).coerceIn(136f * density, screenWidth() * 0.88f))
                 }
                 IslandState.LISTENING -> {
                     audioLevel = 0f
@@ -333,54 +333,54 @@ class DynamicIsland(
                     dotPaint.color  = Color.parseColor("#00E5FF")
                     bgPaint.color   = Color.parseColor("#F2000000")
                     borderPaint.color = Color.parseColor("#5500E5FF")
-                    animateWidth((textPaint.measureText(statusText) + 64f * density).coerceIn(210f * density, screenWidth() * 0.85f))
+                    animateWidth((textPaint.measureText(statusText) + 66f * density).coerceIn(148f * density, screenWidth() * 0.88f))
                 }
                 IslandState.PROCESSING, IslandState.PLANNING -> {
                     textPaint.color = Color.parseColor("#FFAB00")
                     bgPaint.color   = Color.parseColor("#F2000000")
                     borderPaint.color = Color.parseColor("#33FFAB00")
-                    animateWidth((textPaint.measureText(statusText) + 60f * density).coerceIn(190f * density, screenWidth() * 0.85f))
+                    animateWidth((textPaint.measureText(statusText) + 64f * density).coerceIn(148f * density, screenWidth() * 0.88f))
                 }
                 IslandState.EXECUTING, IslandState.VERIFYING -> {
                     textPaint.color = Color.parseColor("#FFAB00")
                     bgPaint.color = Color.parseColor("#F2000000")
                     borderPaint.color = Color.parseColor("#33FFAB00")
-                    animateWidth((textPaint.measureText(statusText) + 64f * density).coerceIn(180f * density, screenWidth() * 0.85f))
+                    animateWidth((textPaint.measureText(statusText) + 66f * density).coerceIn(156f * density, screenWidth() * 0.88f))
                 }
                 IslandState.SPEAKING -> {
                     textPaint.color = Color.parseColor("#00E5FF")
                     bgPaint.color   = Color.parseColor("#F2000000")
                     borderPaint.color = Color.parseColor("#3300E5FF")
                     val w = textPaint.measureText(statusText) + 68 * density
-                    animateWidth(w.coerceIn(170 * density, screenWidth() * 0.85f))
+                    animateWidth(w.coerceIn(152 * density, screenWidth() * 0.88f))
                 }
                 IslandState.RECOVERING -> {
                     textPaint.color = Color.parseColor("#FFAB00")
                     dotPaint.color = Color.parseColor("#FFAB00")
                     bgPaint.color = Color.parseColor("#F2000000")
                     borderPaint.color = Color.parseColor("#33FFAB00")
-                    animateWidth((textPaint.measureText(statusText) + 60f * density).coerceIn(200f * density, screenWidth() * 0.85f))
+                    animateWidth((textPaint.measureText(statusText) + 64f * density).coerceIn(156f * density, screenWidth() * 0.88f))
                 }
                 IslandState.CONFIRMATION -> {
                     textPaint.color = Color.WHITE
                     bgPaint.color   = Color.parseColor("#F2000000")
                     borderPaint.color = Color.parseColor("#33FFAB00")
-                    val w = textPaint.measureText(statusText) + 60 * density
-                    animateWidth(w.coerceIn(230 * density, screenWidth() * 0.85f))
+                    val w = textPaint.measureText(statusText) + 64 * density
+                    animateWidth(w.coerceIn(180 * density, screenWidth() * 0.88f))
                 }
                 IslandState.SUCCESS -> {
                     textPaint.color = Color.WHITE
                     bgPaint.color   = Color.parseColor("#F200C853") // green bg
                     borderPaint.color = Color.parseColor("#5500E676")
-                    val w = textPaint.measureText(statusText) + 60 * density
-                    animateWidth(w.coerceIn(160 * density, screenWidth() * 0.85f))
+                    val w = textPaint.measureText(statusText) + 64 * density
+                    animateWidth(w.coerceIn(140 * density, screenWidth() * 0.88f))
                 }
                 IslandState.ERROR -> {
                     textPaint.color = Color.WHITE
                     bgPaint.color   = Color.parseColor("#F2C62828") // red bg
                     borderPaint.color = Color.parseColor("#55FF1744")
-                    val w = textPaint.measureText(statusText) + 60 * density
-                    animateWidth(w.coerceIn(160 * density, screenWidth() * 0.85f))
+                    val w = textPaint.measureText(statusText) + 64 * density
+                    animateWidth(w.coerceIn(140 * density, screenWidth() * 0.88f))
                 }
                 IslandState.PARTIAL_TRANSCRIPT -> {
                     audioLevel = 0f
@@ -388,7 +388,7 @@ class DynamicIsland(
                     dotPaint.color = Color.parseColor("#00E5FF")
                     bgPaint.color = Color.parseColor("#F2000000")
                     borderPaint.color = Color.parseColor("#5500E5FF")
-                    animateWidth((textPaint.measureText(statusText) + 64f * density).coerceIn(190f * density, screenWidth() * 0.85f))
+                    animateWidth((textPaint.measureText(statusText) + 66f * density).coerceIn(160f * density, screenWidth() * 0.88f))
                 }
             }
             scheduleAnimation()
@@ -563,8 +563,8 @@ class DynamicIsland(
 
         val showPet = surfaceStore.state.value.mascotEnabled && !surfaceStore.state.value.minimalNotch
         if (showPet) {
-            val petCx = 21f * density
-            val petRadius = 12.5f * density
+            val petCx = 23f * density
+            val petRadius = 13f * density
             val reactionOverride = petBehaviour.currentReaction()?.first
             val effectivePetState = if (reactionOverride != null) petState.copy(expression = reactionOverride) else petState
 
@@ -578,7 +578,7 @@ class DynamicIsland(
 
             petRenderer.draw(canvas, petCx, cy, petRadius, effectivePetState, petMotion)
 
-            val textStartX = 39f * density
+            val textStartX = 43f * density
             if (currentState == IslandState.SUCCESS || currentState == IslandState.ERROR) {
                 val availableW = (w - textStartX - 10f * density).coerceAtLeast(10f)
                 val textW = textPaint.measureText(statusText)

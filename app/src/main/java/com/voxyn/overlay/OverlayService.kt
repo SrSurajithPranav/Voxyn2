@@ -125,8 +125,8 @@ class OverlayService : Service() {
             val topMarginPx = (8 * density).toInt()
 
             // Fixed size layout — DynamicIsland manages its own width via animation
-            val initialWidthPx = (132 * density).toInt()
-            val heightPx = (40 * density).toInt()
+            val initialWidthPx = (160 * density).toInt()
+            val heightPx = (46 * density).toInt()
 
             layoutParams = WindowManager.LayoutParams(
                 initialWidthPx,
