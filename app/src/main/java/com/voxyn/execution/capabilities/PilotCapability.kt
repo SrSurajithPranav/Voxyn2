@@ -19,7 +19,7 @@ class PilotCapability(
 
     override val supportedActions: Set<String> = setOf("PILOT_GOAL", "STOP_PILOT")
 
-    override val riskLevel: CapabilityRisk = CapabilityRisk.MEDIUM
+    override val riskLevel: CapabilityRisk = CapabilityRisk.HIGH
 
     override val requiredPermissions: Set<String> = emptySet()
 
