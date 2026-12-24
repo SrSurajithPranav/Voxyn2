@@ -301,7 +301,9 @@ class VoiceInputService : Service() {
         private fun isCurrentCapture(): Boolean = !stopping && captureCallbackEpoch.isCurrent(generation)
 
         override fun onSpeechDetected() {
-            if (isCurrentCapture()) islandSurfaceStore.setVoiceState(com.voxyn.overlay.IslandState.LISTENING)
+            if (isCurrentCapture() && listeningMode == ListeningMode.ACTIVE) {
+                islandSurfaceStore.setVoiceState(com.voxyn.overlay.IslandState.LISTENING, modeStatusLabel())
+            }
         }
 
         override fun onPartial(text: String) {

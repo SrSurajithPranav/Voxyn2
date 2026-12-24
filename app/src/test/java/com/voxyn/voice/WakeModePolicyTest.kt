@@ -24,6 +24,10 @@ class WakeModePolicyTest {
         assertEquals(WakeDecision.WakeOnly, WakeModePolicy.evaluate(ListeningMode.STANDBY, "hey voxin"))
         assertEquals(WakeDecision.WakeOnly, WakeModePolicy.evaluate(ListeningMode.STANDBY, "hay voxen"))
         assertEquals(WakeDecision.WakeOnly, WakeModePolicy.evaluate(ListeningMode.STANDBY, "hi vox in"))
+        assertEquals(WakeDecision.WakeOnly, WakeModePolicy.evaluate(ListeningMode.STANDBY, "hey vaccine"))
+        assertEquals(WakeDecision.WakeOnly, WakeModePolicy.evaluate(ListeningMode.STANDBY, "hey boxing"))
+        assertEquals(WakeDecision.WakeOnly, WakeModePolicy.evaluate(ListeningMode.STANDBY, "hey vixen"))
+        assertEquals(WakeDecision.WakeOnly, WakeModePolicy.evaluate(ListeningMode.STANDBY, "hey oxygen"))
     }
 
     @Test

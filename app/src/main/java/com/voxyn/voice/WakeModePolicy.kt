@@ -30,14 +30,18 @@ sealed class WakeDecision {
 
 object WakeModePolicy {
 
-    // Covers exact "hey voxyn" plus common phonetic STT mishearings.
+    // Covers exact "hey voxyn" plus real English dictionary sound-alikes Vosk's
+    // small en-us model emits (since "voxyn" itself is not in Vosk's vocab).
+    private val WAKE_TOKEN =
+        "(?:voxyn|voxin|voxen|vox\\s*in|vox\\s*on|vax\\s*in|vaccine|boxing|box\\s*in|box\\s*on|boxyn|fox\\s*in|fox\\s*on|foxyn|faux\\s*in|vixen|voxel|oxygen|walk\\s*sin|works\\s*in)"
+
     private val WAKE_PHRASE_REGEX = Regex(
-        "^(?:hey|hay|hi|ok|okay|hello)?\\s*(?:voxyn|voxin|voxen|vox\\s*in|vox\\s*on|box\\s*in|boxyn|voxel|faux\\s*in|fox\\s*in|foxyn)\\b[\\s,.:;!?-]*",
+        "^(?:hey|hay|hi|ok|okay|hello)?\\s*$WAKE_TOKEN\\b[\\s,.:;!?-]*",
         RegexOption.IGNORE_CASE
     )
 
     private val WAKE_PHRASE_ANYWHERE_REGEX = Regex(
-        "\\b(?:hey|hay|hi|ok|okay)\\s+(?:voxyn|voxin|voxen|vox\\s*in|vox\\s*on|box\\s*in|boxyn|voxel|fox\\s*in|foxyn)\\b[\\s,.:;!?-]*",
+        "\\b(?:hey|hay|hi|ok|okay)\\s+$WAKE_TOKEN\\b[\\s,.:;!?-]*",
         RegexOption.IGNORE_CASE
     )
 

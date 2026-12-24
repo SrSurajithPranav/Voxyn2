@@ -58,7 +58,9 @@ class VoskCommandRecognizer(
             "hey", "thanks", "thank", "welcome", "help", "please", "okay", "ok", "yes", "no",
             "cancel", "go", "back", "home", "work", "scroll", "swipe", "read", "notifications",
             "remember", "forget", "save", "and", "then", "the", "for", "me", "to", "it", "that",
-            "this", "with", "in", "of", "from", "wanna", "want", "voxyn"
+            "this", "with", "in", "of", "from", "wanna", "want", "voxyn",
+            // Real dictionary words Vosk's en-us model emits for "voxyn"
+            "vaccine", "boxing", "box", "fox", "vixen", "oxygen", "locks", "option", "walk", "sin", "works"
         )
 
         private val NUMBER_WORDS = listOf(
