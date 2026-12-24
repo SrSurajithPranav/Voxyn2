@@ -166,5 +166,7 @@ class SecureKeyStore(
         const val PROVIDER_CLAUDE = "claude"
         const val PROVIDER_GROQ = "groq"
         const val PROVIDER_OPENAI = "openai"
+        const val PROVIDER_OPENROUTER = "openrouter"
+        const val PROVIDER_GEMINI = "gemini"
     }
 }

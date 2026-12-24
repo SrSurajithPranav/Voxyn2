@@ -143,6 +143,10 @@ val appModule = module {
         val cloudProviders = buildList<com.voxyn.ai.AiProvider> {
             secureKeys.getKey(com.voxyn.security.SecureKeyStore.PROVIDER_GROQ)
                 ?.let { add(com.voxyn.ai.OpenAiCompatibleProvider.groq(it)) }
+            secureKeys.getKey(com.voxyn.security.SecureKeyStore.PROVIDER_OPENROUTER)
+                ?.let { add(com.voxyn.ai.OpenAiCompatibleProvider.openRouter(it)) }
+            secureKeys.getKey(com.voxyn.security.SecureKeyStore.PROVIDER_GEMINI)
+                ?.let { add(com.voxyn.ai.OpenAiCompatibleProvider.gemini(it)) }
             (secureKeys.getKey(com.voxyn.security.SecureKeyStore.PROVIDER_CLAUDE)
                 ?: BuildConfig.CLAUDE_API_KEY.takeIf { it.isNotBlank() })
                 ?.let { add(ClaudeGeneralProvider(it)) }

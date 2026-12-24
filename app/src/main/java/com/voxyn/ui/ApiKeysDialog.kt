@@ -2,7 +2,9 @@ package com.voxyn.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -30,6 +32,8 @@ fun ApiKeysDialog(
     onDismiss: () -> Unit
 ) {
     var groqInput by remember { mutableStateOf("") }
+    var openRouterInput by remember { mutableStateOf("") }
+    var geminiInput by remember { mutableStateOf("") }
     var claudeInput by remember { mutableStateOf("") }
     var openAiInput by remember { mutableStateOf("") }
     var statusMessage by remember { mutableStateOf<String?>(null) }
@@ -42,8 +46,11 @@ fun ApiKeysDialog(
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
-                modifier = Modifier.padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                modifier = Modifier
+                    .padding(18.dp)
+                    .heightIn(max = 520.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
                     text = "Cloud AI Keys (BYOK)",
@@ -52,14 +59,14 @@ fun ApiKeysDialog(
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "Encrypted on-device via Android Keystore. Fallback order: Groq → Claude → OpenAI. Restart app after changing keys.",
+                    text = "Encrypted on-device via Android Keystore. Free-first order: Groq → OpenRouter → Gemini → Claude → OpenAI. Restart app after changing keys.",
                     color = Color(0xFF90A4AE),
                     fontSize = 11.sp,
                     lineHeight = 15.sp
                 )
 
                 ApiKeyRow(
-                    label = "Groq API Key",
+                    label = "Groq API Key (Free)",
                     placeholder = "gsk_...",
                     isSaved = savedProviders[SecureKeyStore.PROVIDER_GROQ] == true,
                     value = groqInput,
@@ -72,6 +79,40 @@ fun ApiKeysDialog(
                     onClear = {
                         onClearKey(SecureKeyStore.PROVIDER_GROQ)
                         statusMessage = "Groq key removed."
+                    }
+                )
+
+                ApiKeyRow(
+                    label = "OpenRouter API Key (Free)",
+                    placeholder = "sk-or-...",
+                    isSaved = savedProviders[SecureKeyStore.PROVIDER_OPENROUTER] == true,
+                    value = openRouterInput,
+                    onValueChange = { openRouterInput = it },
+                    onSave = {
+                        onSaveKey(SecureKeyStore.PROVIDER_OPENROUTER, openRouterInput)
+                        openRouterInput = ""
+                        statusMessage = "OpenRouter key updated."
+                    },
+                    onClear = {
+                        onClearKey(SecureKeyStore.PROVIDER_OPENROUTER)
+                        statusMessage = "OpenRouter key removed."
+                    }
+                )
+
+                ApiKeyRow(
+                    label = "Gemini API Key (Free)",
+                    placeholder = "AIza...",
+                    isSaved = savedProviders[SecureKeyStore.PROVIDER_GEMINI] == true,
+                    value = geminiInput,
+                    onValueChange = { geminiInput = it },
+                    onSave = {
+                        onSaveKey(SecureKeyStore.PROVIDER_GEMINI, geminiInput)
+                        geminiInput = ""
+                        statusMessage = "Gemini key updated."
+                    },
+                    onClear = {
+                        onClearKey(SecureKeyStore.PROVIDER_GEMINI)
+                        statusMessage = "Gemini key removed."
                     }
                 )
 

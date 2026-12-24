@@ -64,6 +64,10 @@ class VoxynViewModel(
     private fun snapshotSavedKeys(): Map<String, Boolean> = mapOf(
         com.voxyn.security.SecureKeyStore.PROVIDER_GROQ to
             (secureKeyStore?.hasKey(com.voxyn.security.SecureKeyStore.PROVIDER_GROQ) == true),
+        com.voxyn.security.SecureKeyStore.PROVIDER_OPENROUTER to
+            (secureKeyStore?.hasKey(com.voxyn.security.SecureKeyStore.PROVIDER_OPENROUTER) == true),
+        com.voxyn.security.SecureKeyStore.PROVIDER_GEMINI to
+            (secureKeyStore?.hasKey(com.voxyn.security.SecureKeyStore.PROVIDER_GEMINI) == true),
         com.voxyn.security.SecureKeyStore.PROVIDER_CLAUDE to
             (secureKeyStore?.hasKey(com.voxyn.security.SecureKeyStore.PROVIDER_CLAUDE) == true),
         com.voxyn.security.SecureKeyStore.PROVIDER_OPENAI to
