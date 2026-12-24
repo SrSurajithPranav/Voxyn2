@@ -72,6 +72,10 @@ class IntentRouter {
             Regex("^(?:click|tap|press)\\s+(.+)$", RegexOption.IGNORE_CASE)
         ), paramExtractors = mapOf("target" to 1)),
 
+        IntentDef("TYPE_AND_SEND", 0.96f, listOf(
+            Regex("^(?:type|enter|write|input|reply|comment)\\s+(.+?)\\s+(?:and|then)\\s+(?:send|post|submit)(?:\\s+it)?$", RegexOption.IGNORE_CASE)
+        ), paramExtractors = mapOf("text" to 1)),
+
         IntentDef("INPUT_TEXT", 0.94f, listOf(
             Regex("^(?:type|enter|write|input)\\s+(.+)$", RegexOption.IGNORE_CASE)
         ), paramExtractors = mapOf("text" to 1)),

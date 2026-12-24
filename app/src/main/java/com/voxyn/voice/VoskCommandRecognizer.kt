@@ -95,11 +95,12 @@ class VoskCommandRecognizer(
             "what is the weather today", "what is the weather", "weather today",
             "what time is it", "what is the time",
             "open youtube", "open settings", "open camera", "open whatsapp", "open spotify",
+            "open instagram", "open insta", "open telegram", "open maps",
             "take a screenshot", "take a photo", "lock screen", "lock phone",
             "play music", "pause music", "next track", "previous track",
             "set a timer", "set an alarm", "stop timer", "cancel alarm",
             "go back", "go home", "scroll down", "scroll up",
-            "read notifications", "clear notifications"
+            "read notifications", "clear notifications", "type", "send"
         )
     }
 

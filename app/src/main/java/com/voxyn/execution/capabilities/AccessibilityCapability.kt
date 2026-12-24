@@ -29,6 +29,7 @@ class AccessibilityCapability(
         "SPLIT_SCREEN",
         "CLICK_ELEMENT",
         "INPUT_TEXT",
+        "TYPE_AND_SEND",
         "READ_SCREEN"
     )
 
@@ -114,6 +115,21 @@ class AccessibilityCapability(
                         val typed = service.performInputText(text)
                         if (typed) PhaseResult.Success("Typed: $text")
                         else PhaseResult.Failure("No active input field found on screen")
+                    }
+                }
+                "TYPE_AND_SEND" -> {
+                    val text = step.params["text"] ?: step.params["query"] ?: ""
+                    if (text.isBlank()) {
+                        PhaseResult.Failure("No text specified to send")
+                    } else if (com.voxyn.security.SensitiveScreenGuard.isBlockedAutomationPackage(service.rootInActiveWindow?.packageName?.toString())) {
+                        PhaseResult.Failure("Blocked inside sensitive banking/password app", canFallback = false)
+                    } else if (!service.performInputText(text)) {
+                        PhaseResult.Failure("No active input field found on screen")
+                    } else {
+                        kotlinx.coroutines.delay(200L)
+                        val sent = service.performSendCurrentMessage()
+                        if (sent) PhaseResult.Success("Typed and sent: $text")
+                        else PhaseResult.Failure("Typed '$text', but could not find the send button")
                     }
                 }
                 "READ_SCREEN" -> {

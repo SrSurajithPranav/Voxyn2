@@ -54,7 +54,9 @@ class SpeechNormalizer(private val appNameResolver: AppNameResolver) {
             PhoneticRule(
                 canonical = "instagram",
                 patterns = listOf(
-                    Regex("\\b(?:instagaram|istagram|insta|instag)\\b"),
+                    Regex("\\b(?:instagaram|istagram|insta\\s*gram|in\\s*stagram|in\\s*sta|insta|instag)\\b"),
+                    Regex("^in\\s+settlement$"),
+                    Regex("^(open|launch|start|go\\s+to)\\s+(?:instant|in\\s+settlement|in\\s+star|in\\s+store)$"),
                     Regex("\\binstagram\\b")
                 )
             ),

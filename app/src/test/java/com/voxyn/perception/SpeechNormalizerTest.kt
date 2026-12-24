@@ -54,6 +54,8 @@ class SpeechNormalizerTest {
     @Test
     fun `open insta becomes open Instagram`() {
         assertEquals("open Instagram", normalizer.normalize("open insta"))
+        assertEquals("open Instagram", normalizer.normalize("in settlement"))
+        assertEquals("open Instagram", normalizer.normalize("open instant"))
     }
 
     @Test

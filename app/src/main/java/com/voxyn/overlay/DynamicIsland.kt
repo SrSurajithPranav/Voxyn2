@@ -95,7 +95,9 @@ class DynamicIsland(
         color = Color.parseColor("#00E676")
     }
     private val textPaint = android.text.TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        textSize = 20f * density
+        @Suppress("DEPRECATION")
+        val textScale = maxOf(density, context.resources.displayMetrics.scaledDensity)
+        textSize = 20f * textScale
         typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
         color = Color.parseColor("#00E5FF")
         textAlign = Paint.Align.LEFT
