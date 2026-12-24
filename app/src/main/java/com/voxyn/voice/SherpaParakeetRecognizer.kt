@@ -85,8 +85,9 @@ class SherpaParakeetRecognizer(
         isRunning = false
         job?.cancel()
         releaseAudioRecord()
-        try { vad?.release() } catch (_: Exception) {}
-        vad = null
+        // NOTE: Do NOT call vad?.release() here — captureAndRecognize owns the
+        // native Silero VAD handle and releases it in its finally block once
+        // acceptWaveform() has exited, preventing SIGSEGV crashes.
         listener = null
     }
 
@@ -94,7 +95,7 @@ class SherpaParakeetRecognizer(
         val worker = job
         stop()
         val workerStopped = worker == null || withTimeoutOrNull(timeoutMs) { worker.join(); true } == true
-        return workerStopped && audioRecord == null
+        return workerStopped && audioRecord == null && vad == null
     }
 
     /** Audio session for optional effects managed by the owning voice service. */
@@ -124,7 +125,7 @@ class SherpaParakeetRecognizer(
             }
 
             VoxynLogger.i("ASR: command capture started", "ASR")
-            val startTime = SystemClock.elapsedRealtime()
+            var startTime = SystemClock.elapsedRealtime()
             var speechNotified = false
             val buffer = ShortArray(CHUNK_SAMPLES)
 
@@ -171,12 +172,14 @@ class SherpaParakeetRecognizer(
                     // Noise that VAD treated as speech but the model heard nothing.
                     VoxynLogger.i("ASR: empty transcript — continuing continuous listening", "ASR")
                     speechNotified = false
+                    startTime = now
                 }
             }
 
             if (speechNotified && now - startTime >= MAX_SESSION_MS) {
                 VoxynLogger.i("ASR: session cap reached — resetting segment", "ASR")
                 speechNotified = false
+                startTime = now
             }
                 delay(10L)
             }
@@ -186,11 +189,10 @@ class SherpaParakeetRecognizer(
             VoxynLogger.e("ASR capture failed: ${e.message}", tag = "ASR")
             listener?.onError(e.message ?: "Audio capture failed")
         } finally {
-            // Natural completion must release the mic too; VoiceInputService may not
-            // call stop() until it has started processing the transcript.
+            // Natural completion must release the mic and native VAD on this thread.
             isRunning = false
             releaseAudioRecord()
-            try { vad?.release() } catch (_: Exception) {}
+            try { vadEngine.release() } catch (_: Exception) {}
             vad = null
         }
     }

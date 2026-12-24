@@ -30,10 +30,9 @@ sealed class WakeDecision {
 
 object WakeModePolicy {
 
-    // Covers exact "hey voxyn" plus real English dictionary sound-alikes Vosk's
-    // small en-us model emits (since "voxyn" itself is not in Vosk's vocab).
+    // Covers exact "hey voxyn" plus real English dictionary sound-alikes Vosk/Parakeet emit.
     private val WAKE_TOKEN =
-        "(?:voxyn|voxin|voxen|vox\\s*in|vox\\s*on|vax\\s*in|vaccine|boxing|box\\s*in|box\\s*on|boxyn|fox\\s*in|fox\\s*on|foxyn|faux\\s*in|vixen|voxel|oxygen|walk\\s*sin|works\\s*in)"
+        "(?:voxyn|voxin|voxen|vox\\s*in|vox\\s*on|vox\\s*sin|vax\\s*in|vaccine|boxing|box\\s*in|box\\s*on|boxyn|fox\\s*in|fox\\s*on|foxyn|faux\\s*in|vixen|voxel|oxygen|walks?\\s*in|walk\\s*sin|works?\\s*in|work\\s*sin)"
 
     private val WAKE_PHRASE_REGEX = Regex(
         "^(?:hey|hay|hi|ok|okay|hello)?\\s*$WAKE_TOKEN\\b[\\s,.:;!?-]*",
@@ -43,6 +42,23 @@ object WakeModePolicy {
     private val WAKE_PHRASE_ANYWHERE_REGEX = Regex(
         "\\b(?:hey|hay|hi|ok|okay)\\s+$WAKE_TOKEN\\b[\\s,.:;!?-]*",
         RegexOption.IGNORE_CASE
+    )
+
+    // Real Parakeet transcripts captured on device for standalone "Hey VOXYN"
+    // (only trigger when spoken alone so normal sentences like "he works at Google" are ignored).
+    private val STANDALONE_WAKE_TRANSCRIPTS = setOf(
+        "he walks in",
+        "he walk in",
+        "he works",
+        "he works in",
+        "he work in",
+        "he box in",
+        "he fox in",
+        "he vox in",
+        "he voxyn",
+        "eh voxyn",
+        "a voxyn",
+        "hey works"
     )
 
     private val SLEEP_PHRASES = listOf(
@@ -79,6 +95,9 @@ object WakeModePolicy {
 
         return when (mode) {
             ListeningMode.STANDBY -> {
+                if (normalized in STANDALONE_WAKE_TRANSCRIPTS) {
+                    return WakeDecision.WakeOnly
+                }
                 val match = WAKE_PHRASE_ANYWHERE_REGEX.find(cleaned)
                     ?: WAKE_PHRASE_REGEX.find(cleaned)
                     ?: return WakeDecision.IgnoreInStandby
