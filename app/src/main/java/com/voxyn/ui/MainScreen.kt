@@ -67,17 +67,19 @@ fun MainScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(VoxynBg)
+            .statusBarsPadding()
+            .navigationBarsPadding()
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+                .padding(horizontal = 18.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Header(isRunning = state.isRunning, phase = state.currentPhase?.name)
             PhaseBar(currentPhase = state.currentPhase?.ordinal ?: -1, isRunning = state.isRunning)
             LogPanel(logs = state.logs, modifier = Modifier.weight(1f))
-            
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -86,12 +88,13 @@ fun MainScreen(
                 OutlinedButton(
                     onClick = { showVoiceSelectorDialog = true },
                     modifier = Modifier.weight(1f),
-                    border = BorderStroke(1.dp, VoxynCyan.copy(alpha = 0.4f)),
-                    shape = RoundedCornerShape(8.dp),
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
+                    border = BorderStroke(1.dp, Color(0x28FFFFFF)),
+                    colors = ButtonDefaults.outlinedButtonColors(containerColor = VoxynSurface),
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
                 ) {
                     val currentTitle = activeVoiceOption?.displayName ?: selectedVoice.displayName
-                    Text("🗣️ $currentTitle", color = VoxynCyan, fontSize = 11.sp, maxLines = 1)
+                    Text("🗣 $currentTitle", color = VoxynCyan, fontSize = 11.sp, maxLines = 1)
                 }
                 OutlinedButton(
                     onClick = {
@@ -101,12 +104,13 @@ fun MainScreen(
                     modifier = Modifier.weight(1.3f),
                     border = BorderStroke(
                         1.dp,
-                        if (enrolledProfiles.isEmpty()) WARN_COLOR.copy(alpha = 0.8f) else SUCCESS_COLOR.copy(alpha = 0.6f)
+                        if (enrolledProfiles.isEmpty()) WARN_COLOR.copy(alpha = 0.7f) else SUCCESS_COLOR.copy(alpha = 0.6f)
                     ),
-                    shape = RoundedCornerShape(8.dp),
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
+                    colors = ButtonDefaults.outlinedButtonColors(containerColor = VoxynSurface),
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
                 ) {
-                    val label = if (enrolledProfiles.isEmpty()) "🎙️ Add My Voice" else "🎙️ Voice ID (${enrolledProfiles.size}/25)"
+                    val label = if (enrolledProfiles.isEmpty()) "🎙 Add My Voice" else "🎙 Voice ID (${enrolledProfiles.size}/25)"
                     Text(
                         label,
                         color = if (enrolledProfiles.isEmpty()) WARN_COLOR else SUCCESS_COLOR,
@@ -117,12 +121,13 @@ fun MainScreen(
                 }
                 OutlinedButton(
                     onClick = { showDiagnostics = true },
-                    modifier = Modifier.weight(1f),
-                    border = BorderStroke(1.dp, Color(0xFF64B5F6).copy(alpha = 0.4f)),
-                    shape = RoundedCornerShape(8.dp),
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
+                    modifier = Modifier.weight(0.95f),
+                    border = BorderStroke(1.dp, Color(0x28FFFFFF)),
+                    colors = ButtonDefaults.outlinedButtonColors(containerColor = VoxynSurface),
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
                 ) {
-                    Text("Diagnostics", color = Color(0xFF64B5F6), fontSize = 11.sp, maxLines = 1)
+                    Text("Diagnostics", color = Color(0xFF90CAF9), fontSize = 11.sp, maxLines = 1)
                 }
             }
 
@@ -134,18 +139,20 @@ fun MainScreen(
                 OutlinedButton(
                     onClick = { showOnboardingDialog = true },
                     modifier = Modifier.weight(1f),
-                    border = BorderStroke(1.dp, VoxynCyan.copy(alpha = 0.35f)),
-                    shape = RoundedCornerShape(8.dp),
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
+                    border = BorderStroke(1.dp, Color(0x28FFFFFF)),
+                    colors = ButtonDefaults.outlinedButtonColors(containerColor = VoxynSurface),
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
                 ) {
                     Text("Setup Checklist", color = VoxynCyan, fontSize = 11.sp, maxLines = 1)
                 }
                 OutlinedButton(
                     onClick = { showApiKeysDialog = true },
                     modifier = Modifier.weight(1f),
-                    border = BorderStroke(1.dp, Color(0xFFCE93D8).copy(alpha = 0.45f)),
-                    shape = RoundedCornerShape(8.dp),
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
+                    border = BorderStroke(1.dp, Color(0x28FFFFFF)),
+                    colors = ButtonDefaults.outlinedButtonColors(containerColor = VoxynSurface),
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
                 ) {
                     val configuredCount = savedApiKeys.values.count { it }
                     val keyLabel = if (configuredCount == 0) "AI Keys (BYOK)" else "AI Keys ($configuredCount saved)"
@@ -309,9 +316,13 @@ fun Header(isRunning: Boolean, phase: String?) {
 @Composable
 fun PhaseBar(currentPhase: Int, isRunning: Boolean) {
     val phases = listOf("INPUT", "PERCEIVE", "INTENT", "DECIDE", "PLAN", "EXEC", "VERIFY", "LEARN")
-    Surface(shape = RoundedCornerShape(8.dp), color = VoxynSurface) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = VoxynSurface,
+        border = BorderStroke(1.dp, Color(0x1EFFFFFF))
+    ) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             phases.forEachIndexed { i, label ->
@@ -340,9 +351,9 @@ fun LogPanel(logs: List<String>, modifier: Modifier = Modifier) {
     }
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(16.dp),
         color = VoxynSurface,
-        border = BorderStroke(1.dp, DIM_COLOR.copy(alpha = 0.3f))
+        border = BorderStroke(1.dp, Color(0x1EFFFFFF))
     ) {
         if (logs.isEmpty()) {
             Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
@@ -379,9 +390,9 @@ fun LocalAiPanel(
     onAsrDownload: () -> Unit
 ) {
     Surface(
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(16.dp),
         color = VoxynSurface,
-        border = BorderStroke(1.dp, DIM_COLOR.copy(alpha = 0.3f))
+        border = BorderStroke(1.dp, Color(0x1EFFFFFF))
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(

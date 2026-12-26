@@ -6,9 +6,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
 val VoxynCyan    = Color(0xFF00E5FF)
-val VoxynBg      = Color(0xFF080C10)
-val VoxynSurface = Color(0xFF0F1419)
-val VoxynText    = Color(0xFFE0F7FA)
+val VoxynBg      = Color(0xFF07090D)
+val VoxynSurface = Color(0xFF12151C)
+val VoxynText    = Color(0xFFEAF6FA)
 
 private val DarkColors = darkColorScheme(
     primary         = VoxynCyan,

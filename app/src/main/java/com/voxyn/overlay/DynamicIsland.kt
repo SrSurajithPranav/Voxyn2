@@ -2,20 +2,23 @@ package com.voxyn.overlay
 
 import android.animation.ValueAnimator
 import android.content.Context
-import android.content.Intent
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Paint
 import android.graphics.LinearGradient
+import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Shader
 import android.os.Handler
 import android.os.Looper
 import android.text.TextUtils
-import android.view.MotionEvent
+import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.VelocityTracker
 import android.view.View
 import android.view.WindowManager
+import android.view.animation.AccelerateDecelerateInterpolator
+import android.view.animation.OvershootInterpolator
 import android.widget.FrameLayout
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
@@ -27,7 +30,6 @@ import androidx.savedstate.SavedStateRegistry
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
-import android.view.animation.AccelerateDecelerateInterpolator
 import com.voxyn.pet.PetBehaviourEngine
 import com.voxyn.pet.PetCanvasRenderer
 import com.voxyn.pet.PetInteractionType
@@ -38,20 +40,20 @@ import com.voxyn.pet.PetSoundEffect
 import com.voxyn.pet.PetSoundManager
 import com.voxyn.pet.PetStateBridge
 import com.voxyn.utils.VoxynLogger
-import com.voxyn.voice.VoiceInputService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.sin
 
 class DynamicIsland(
     context: Context,
     private val wm: WindowManager,
     private val lp: WindowManager.LayoutParams,
+    private var cutoutMetrics: CutoutMetrics,
     private val surfaceStore: IslandSurfaceStore,
     private val todoRepository: IslandTodoRepository,
     private val mediaRepository: IslandMediaRepository,
@@ -65,68 +67,68 @@ class DynamicIsland(
     private val density = context.resources.displayMetrics.density
 
     private var currentState: IslandState = IslandState.IDLE
+    private var dockState: IslandDockState = IslandDockState.NOTCH
     private var statusText: String = "VOXYN"
+    private var isLandscape: Boolean = false
 
-    // Dimensions (in px)
-    private val heightPx      = (46 * density).toInt()
-    private val cornerRadiusPx = 23f * density
-    private var currentWidthPx = (160 * density)
-    private val compactHeightPx = (46 * density).toInt()
-    private val compactWidthPx = (160 * density).toInt()
+    // Compact geometry (matches status bar / punch-hole cutout height)
+    private var notchHeightPx = lp.height.coerceAtLeast((32 * density).toInt())
+    private val floatingHeightPx = (38 * density).toInt()
+    private val tuckedHeightPx = (8 * density).toInt()
+    private val tuckedWidthPx = (56 * density).toInt()
+    private val sideDockWidthPx = (24 * density).toInt()
+    private val sideDockHeightPx = (50 * density).toInt()
+
+    private var currentWidthPx = lp.width.toFloat().coerceAtLeast(148f * density)
+    private var currentHeightPx = lp.height.toFloat().coerceAtLeast(32f * density)
     private var expanded = false
-    private var expandedWidthAnimator: ValueAnimator? = null
-    private var expandedHeightAnimator: ValueAnimator? = null
+    private var sizeAnimator: ValueAnimator? = null
+    private var positionAnimator: ValueAnimator? = null
     private val panel: ComposeView
     private var stateCollection: CoroutineScope? = null
     private var stateCollectionJob: Job? = null
 
-    // Paints
+    // Paints — frosted obsidian capsule + hairline border + subtle top sheen
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = Color.parseColor("#F2000000") // black 95%
+        color = Color.parseColor("#FA07080C")
     }
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 1.5f * density
-        color = Color.parseColor("#3300E5FF")
+        strokeWidth = 1.15f * density
+        color = Color.parseColor("#42FFFFFF")
+    }
+    private val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 0.9f * density
+        color = Color.parseColor("#26FFFFFF")
     }
     private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
         color = Color.parseColor("#00E676")
     }
+    private val eqPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = Color.parseColor("#00E5FF")
+    }
     private val textPaint = android.text.TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         @Suppress("DEPRECATION")
         val textScale = maxOf(density, context.resources.displayMetrics.scaledDensity)
-        textSize = 20f * textScale
-        typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
-        color = Color.parseColor("#00E5FF")
+        textSize = 13.5f * textScale
+        typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
+        color = Color.parseColor("#F5FFFFFF")
         textAlign = Paint.Align.LEFT
     }
     private val orbPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val orbGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        maskFilter = android.graphics.BlurMaskFilter(5f * density, android.graphics.BlurMaskFilter.Blur.NORMAL)
+        maskFilter = android.graphics.BlurMaskFilter(4f * density, android.graphics.BlurMaskFilter.Blur.NORMAL)
     }
-    private val avatarPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-        shader = LinearGradient(
-            15f * density, 12f * density, 27f * density, 24f * density,
-            intArrayOf(Color.parseColor("#80DEEA"), Color.parseColor("#00ACC1"), Color.parseColor("#006978")),
-            floatArrayOf(0f, 0.58f, 1f), Shader.TileMode.CLAMP
-        )
-    }
-    private val avatarRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = 0.8f * density
-        color = Color.parseColor("#B2EBF2")
-    }
-    private val avatarFeaturePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val voiceGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        maskFilter = android.graphics.BlurMaskFilter(8f * density, android.graphics.BlurMaskFilter.Blur.NORMAL)
+        maskFilter = android.graphics.BlurMaskFilter(7f * density, android.graphics.BlurMaskFilter.Blur.NORMAL)
     }
+    private val pillRect = RectF()
     private val voiceGlowRect = RectF()
-    private val avatarHeadRect = RectF()
-    private val avatarMouthRect = RectF()
-    private val avatarBodyRect = RectF()
+    private val eqBarRect = RectF()
 
     // Pet rendering & compact behaviour
     private val petRenderer = PetCanvasRenderer()
@@ -137,15 +139,13 @@ class DynamicIsland(
     private var requestedExpandedTab: Int = 0
 
     // Animation state
-    private var spinnerAngle   = 0f
+    private var spinnerAngle = 0f
     private var audioLevel = 0f
     private var lastAudioLevelAtMs = 0L
     private var speechActive = false
-    private var avatarPhase = 0f
+    private var eqPhase = 0f
     private var restingEyesClosed = false
-    private var widthAnimator  : ValueAnimator? = null
-    private var transientStateRunnable: Runnable? = null
-    private val handler        = Handler(Looper.getMainLooper())
+    private val handler = Handler(Looper.getMainLooper())
     private val animationsAllowed: Boolean
         get() = ValueAnimator.areAnimatorsEnabled() && petState.canAnimate
 
@@ -160,9 +160,11 @@ class DynamicIsland(
             lastPetTickMs = now
 
             val animateOrb = currentState == IslandState.PROCESSING || currentState == IslandState.PLANNING
-            val animateAvatar = currentState == IslandState.SPEAKING && speechActive
+            val animateVoice = currentState == IslandState.LISTENING ||
+                currentState == IslandState.PARTIAL_TRANSCRIPT ||
+                (currentState == IslandState.SPEAKING && speechActive)
             if (animateOrb) spinnerAngle = (spinnerAngle + 6f) % 360f
-            if (animateAvatar) avatarPhase = (avatarPhase + 0.32f) % (Math.PI.toFloat() * 2f)
+            if (animateVoice) eqPhase = (eqPhase + 0.24f) % (Math.PI.toFloat() * 2f)
 
             val reactionExpr = petBehaviour.currentReaction()?.first
             val effectiveExpr = reactionExpr ?: petState.expression
@@ -176,7 +178,7 @@ class DynamicIsland(
             )
 
             invalidate()
-            val delay = if (currentState == IslandState.IDLE && reactionExpr == null && !petBehaviour.isYawning()) 66L else 33L
+            val delay = if (currentState == IslandState.IDLE && reactionExpr == null && !petBehaviour.isYawning() && !animateVoice) 66L else 33L
             handler.postDelayed(this, delay)
         }
     }
@@ -193,22 +195,27 @@ class DynamicIsland(
         }
     }
 
-    // Touch & drag
-    private var touchDownX   = 0f
-    private var touchDownY   = 0f
-    private var touchDownMs  = 0L
-    private var startLpX     = 0
-    private var startLpY     = 0
-    private var isDragging   = false
-    private var lastTapUpMs  = 0L
+    // Touch, drag & push/flick physics
+    private var touchDownX = 0f
+    private var touchDownY = 0f
+    private var touchDownMs = 0L
+    private var startLpX = 0
+    private var startLpY = 0
+    private var isDragging = false
+    private var velocityTracker: VelocityTracker? = null
+    private var lastTapUpMs = 0L
     private var pendingSingleTapRunnable: Runnable? = null
-    private var savedCompactX = 0
-    private var savedCompactY = (8 * density).toInt()
+    private var savedCompactX = lp.x
+    private var savedCompactY = lp.y
 
     private val longPressRunnable = Runnable {
         if (isDragging) return@Runnable
         VoxynLogger.i("DynamicIsland long-pressed — opening companion panel", "OVERLAY")
         pendingSingleTapRunnable?.let(handler::removeCallbacks)
+        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        if (dockState == IslandDockState.TUCKED_TOP || dockState == IslandDockState.DOCKED_LEFT || dockState == IslandDockState.DOCKED_RIGHT) {
+            restoreToNotch()
+        }
         requestedExpandedTab = 1
         petSoundManager.play(PetSoundEffect.GENTLE_TAP, petState)
         expand()
@@ -235,6 +242,14 @@ class DynamicIsland(
                     petSoundManager = petSoundManager,
                     requestedTab = requestedExpandedTab,
                     onCollapse = ::collapse,
+                    onTuckForGames = {
+                        collapse()
+                        handler.postDelayed({ applyDockState(IslandDockState.TUCKED_TOP, animate = true) }, 220L)
+                    },
+                    onDockToNotch = {
+                        collapse()
+                        handler.postDelayed({ restoreToNotch() }, 220L)
+                    },
                     onShortcut = onShortcut
                 )
             }
@@ -244,7 +259,7 @@ class DynamicIsland(
         isLongClickable = true
         isFocusable = true
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
-        contentDescription = "VOXYN assistant island"
+        contentDescription = "VOXYN Dynamic Island"
     }
 
     override fun onDetachedFromWindow() {
@@ -252,12 +267,14 @@ class DynamicIsland(
         handler.removeCallbacks(idleBlinkRunnable)
         handler.removeCallbacks(blinkOpenRunnable)
         pendingSingleTapRunnable?.let(handler::removeCallbacks)
+        velocityTracker?.recycle()
+        velocityTracker = null
+        sizeAnimator?.cancel()
+        positionAnimator?.cancel()
         stateCollectionJob?.cancel()
         stateCollectionJob = null
         stateCollection?.cancel()
         stateCollection = null
-        expandedWidthAnimator?.cancel()
-        expandedHeightAnimator?.cancel()
         overlayLifecycleOwner.onDestroy()
         super.onDetachedFromWindow()
     }
@@ -279,7 +296,7 @@ class DynamicIsland(
             launch {
                 petStateBridge.state.collect { nextPet ->
                     petState = nextPet
-                    contentDescription = "VOXYN ${nextPet.character.displayName}, ${nextPet.moodLabel}, ${statusText}"
+                    contentDescription = "VOXYN ${nextPet.character.displayName}, ${nextPet.moodLabel}, $statusText"
                     scheduleAnimation()
                     invalidate()
                 }
@@ -302,99 +319,262 @@ class DynamicIsland(
         return super.dispatchTouchEvent(event)
     }
 
+    fun onConfigurationUpdated(metrics: CutoutMetrics, isLandscape: Boolean) {
+        handler.post {
+            this.cutoutMetrics = metrics
+            this.isLandscape = isLandscape
+            val cutoutH = (metrics.cutoutBottomPx - metrics.cutoutTopPx).coerceAtLeast(0)
+            notchHeightPx = if (metrics.hasTopCenterCutout && cutoutH > 0) {
+                (cutoutH + (6f * density).toInt()).coerceIn((32f * density).toInt(), (38f * density).toInt())
+            } else {
+                (34f * density).toInt()
+            }
+            val voiceBusy = currentState in setOf(
+                IslandState.LISTENING, IslandState.PARTIAL_TRANSCRIPT, IslandState.SPEAKING,
+                IslandState.PROCESSING, IslandState.PLANNING, IslandState.CONFIRMATION
+            )
+            val nextDock = DynamicIslandPhysics.resolveOrientationDock(
+                isLandscape = isLandscape,
+                autoStealthLandscape = surfaceStore.state.value.autoStealthLandscape,
+                currentDock = dockState,
+                isVoiceActive = voiceBusy
+            )
+            applyDockState(nextDock, animate = true)
+        }
+    }
+
     // ─── Public API ───────────────────────────────────────────────────
 
     fun renderState(presentation: IslandSurfaceState) {
         handler.post {
             val state = presentation.voiceState
-            transientStateRunnable?.let(handler::removeCallbacks)
-            transientStateRunnable = null
             currentState = state
             restingEyesClosed = false
             val rawStatusText = if (state == IslandState.PARTIAL_TRANSCRIPT) {
                 presentation.partialTranscript.ifBlank { presentation.label }
             } else presentation.label
-            val maxStatusWidth = screenWidth() * 0.82f - 64f * density
-            statusText = TextUtils.ellipsize(rawStatusText, textPaint, maxStatusWidth.coerceAtLeast(40f * density), TextUtils.TruncateAt.END).toString()
+            val maxTextW = if (dockState == IslandDockState.NOTCH && cutoutMetrics.hasTopCenterCutout) {
+                screenWidth() * 0.34f
+            } else {
+                screenWidth() * 0.65f
+            }
+            statusText = TextUtils.ellipsize(
+                rawStatusText,
+                textPaint,
+                maxTextW.coerceAtLeast(48f * density),
+                TextUtils.TruncateAt.END
+            ).toString()
+
             handler.removeCallbacks(animationRunnable)
             handler.removeCallbacks(longPressRunnable)
 
             when (state) {
-                IslandState.STOPPED, IslandState.IDLE -> {
+                IslandState.STOPPED -> {
                     audioLevel = 0f
                     lastAudioLevelAtMs = 0L
-                    textPaint.color = Color.parseColor("#00E5FF")
-                    dotPaint.color  = Color.parseColor("#00E676")
-                    bgPaint.color   = Color.parseColor("#F2000000")
-                    borderPaint.color = Color.parseColor("#3300E5FF")
-                    animateWidth((textPaint.measureText(statusText) + 64f * density).coerceIn(136f * density, screenWidth() * 0.88f))
+                    textPaint.color = Color.parseColor("#90A4AE")
+                    dotPaint.color = Color.parseColor("#546E7A")
+                    bgPaint.color = Color.parseColor("#FA07080C")
+                    borderPaint.color = Color.parseColor("#33FFFFFF")
                 }
-                IslandState.LISTENING -> {
+                IslandState.IDLE -> {
                     audioLevel = 0f
-                    textPaint.color = Color.WHITE
-                    dotPaint.color  = Color.parseColor("#00E5FF")
-                    bgPaint.color   = Color.parseColor("#F2000000")
-                    borderPaint.color = Color.parseColor("#5500E5FF")
-                    animateWidth((textPaint.measureText(statusText) + 66f * density).coerceIn(148f * density, screenWidth() * 0.88f))
+                    lastAudioLevelAtMs = 0L
+                    textPaint.color = Color.parseColor("#E8F7FA")
+                    dotPaint.color = Color.parseColor("#00E676")
+                    bgPaint.color = Color.parseColor("#FA07080C")
+                    borderPaint.color = Color.parseColor("#38FFFFFF")
                 }
-                IslandState.PROCESSING, IslandState.PLANNING -> {
-                    textPaint.color = Color.parseColor("#FFAB00")
-                    bgPaint.color   = Color.parseColor("#F2000000")
-                    borderPaint.color = Color.parseColor("#33FFAB00")
-                    animateWidth((textPaint.measureText(statusText) + 64f * density).coerceIn(148f * density, screenWidth() * 0.88f))
-                }
-                IslandState.EXECUTING, IslandState.VERIFYING -> {
-                    textPaint.color = Color.parseColor("#FFAB00")
-                    bgPaint.color = Color.parseColor("#F2000000")
-                    borderPaint.color = Color.parseColor("#33FFAB00")
-                    animateWidth((textPaint.measureText(statusText) + 66f * density).coerceIn(156f * density, screenWidth() * 0.88f))
-                }
-                IslandState.SPEAKING -> {
-                    textPaint.color = Color.parseColor("#00E5FF")
-                    bgPaint.color   = Color.parseColor("#F2000000")
-                    borderPaint.color = Color.parseColor("#3300E5FF")
-                    val w = textPaint.measureText(statusText) + 68 * density
-                    animateWidth(w.coerceIn(152 * density, screenWidth() * 0.88f))
-                }
-                IslandState.RECOVERING -> {
-                    textPaint.color = Color.parseColor("#FFAB00")
-                    dotPaint.color = Color.parseColor("#FFAB00")
-                    bgPaint.color = Color.parseColor("#F2000000")
-                    borderPaint.color = Color.parseColor("#33FFAB00")
-                    animateWidth((textPaint.measureText(statusText) + 64f * density).coerceIn(156f * density, screenWidth() * 0.88f))
-                }
-                IslandState.CONFIRMATION -> {
-                    textPaint.color = Color.WHITE
-                    bgPaint.color   = Color.parseColor("#F2000000")
-                    borderPaint.color = Color.parseColor("#33FFAB00")
-                    val w = textPaint.measureText(statusText) + 64 * density
-                    animateWidth(w.coerceIn(180 * density, screenWidth() * 0.88f))
-                }
-                IslandState.SUCCESS -> {
-                    textPaint.color = Color.WHITE
-                    bgPaint.color   = Color.parseColor("#F200C853") // green bg
-                    borderPaint.color = Color.parseColor("#5500E676")
-                    val w = textPaint.measureText(statusText) + 64 * density
-                    animateWidth(w.coerceIn(140 * density, screenWidth() * 0.88f))
-                }
-                IslandState.ERROR -> {
-                    textPaint.color = Color.WHITE
-                    bgPaint.color   = Color.parseColor("#F2C62828") // red bg
-                    borderPaint.color = Color.parseColor("#55FF1744")
-                    val w = textPaint.measureText(statusText) + 64 * density
-                    animateWidth(w.coerceIn(140 * density, screenWidth() * 0.88f))
-                }
-                IslandState.PARTIAL_TRANSCRIPT -> {
+                IslandState.LISTENING, IslandState.PARTIAL_TRANSCRIPT -> {
                     audioLevel = 0f
                     textPaint.color = Color.WHITE
                     dotPaint.color = Color.parseColor("#00E5FF")
-                    bgPaint.color = Color.parseColor("#F2000000")
-                    borderPaint.color = Color.parseColor("#5500E5FF")
-                    animateWidth((textPaint.measureText(statusText) + 66f * density).coerceIn(160f * density, screenWidth() * 0.88f))
+                    eqPaint.color = Color.parseColor("#00E5FF")
+                    bgPaint.color = Color.parseColor("#FA060A0E")
+                    borderPaint.color = Color.parseColor("#8800E5FF")
+                }
+                IslandState.PROCESSING, IslandState.PLANNING -> {
+                    textPaint.color = Color.parseColor("#FFE082")
+                    dotPaint.color = Color.parseColor("#FFAB00")
+                    bgPaint.color = Color.parseColor("#FA08080A")
+                    borderPaint.color = Color.parseColor("#77FFAB00")
+                }
+                IslandState.EXECUTING, IslandState.VERIFYING -> {
+                    textPaint.color = Color.parseColor("#FFE082")
+                    dotPaint.color = Color.parseColor("#FFAB00")
+                    bgPaint.color = Color.parseColor("#FA08080A")
+                    borderPaint.color = Color.parseColor("#66FFAB00")
+                }
+                IslandState.SPEAKING -> {
+                    textPaint.color = Color.parseColor("#80F3FF")
+                    dotPaint.color = Color.parseColor("#00E5FF")
+                    eqPaint.color = Color.parseColor("#80DEEA")
+                    bgPaint.color = Color.parseColor("#FA060A0E")
+                    borderPaint.color = Color.parseColor("#6600E5FF")
+                }
+                IslandState.RECOVERING, IslandState.CONFIRMATION -> {
+                    textPaint.color = Color.WHITE
+                    dotPaint.color = Color.parseColor("#FFAB00")
+                    bgPaint.color = Color.parseColor("#FA09090D")
+                    borderPaint.color = Color.parseColor("#77FFAB00")
+                }
+                IslandState.SUCCESS -> {
+                    textPaint.color = Color.WHITE
+                    dotPaint.color = Color.parseColor("#00E676")
+                    bgPaint.color = Color.parseColor("#F50A2B1C")
+                    borderPaint.color = Color.parseColor("#9900E676")
+                }
+                IslandState.ERROR -> {
+                    textPaint.color = Color.WHITE
+                    dotPaint.color = Color.parseColor("#FF5252")
+                    bgPaint.color = Color.parseColor("#F52A0B10")
+                    borderPaint.color = Color.parseColor("#99FF5252")
                 }
             }
+
+            // If a voice state arrives while tucked in portrait, surface politely to NOTCH unless landscape-gaming
+            if ((state == IslandState.LISTENING || state == IslandState.CONFIRMATION || state == IslandState.SPEAKING) &&
+                !isLandscape && dockState == IslandDockState.TUCKED_TOP
+            ) {
+                dockState = IslandDockState.NOTCH
+                surfaceStore.setDockState(IslandDockState.NOTCH)
+                animateToTargetPosition(
+                    cutoutMetrics.cutoutCenterOffsetXPx,
+                    DynamicIslandPhysics.computeNotchAnchorY(cutoutMetrics, notchHeightPx, density)
+                )
+            }
+
+            updateCompactSize()
             scheduleAnimation()
             invalidate()
+        }
+    }
+
+    private fun computeCompactTargetSize(): Pair<Int, Int> {
+        return when (dockState) {
+            IslandDockState.TUCKED_TOP -> tuckedWidthPx to tuckedHeightPx
+            IslandDockState.DOCKED_LEFT, IslandDockState.DOCKED_RIGHT -> sideDockWidthPx to sideDockHeightPx
+            IslandDockState.NOTCH, IslandDockState.FLOATING -> {
+                val h = if (dockState == IslandDockState.NOTCH) notchHeightPx else floatingHeightPx
+                val textW = textPaint.measureText(statusText)
+                val showWaveform = currentState == IslandState.LISTENING ||
+                    currentState == IslandState.PARTIAL_TRANSCRIPT ||
+                    (currentState == IslandState.SPEAKING && speechActive)
+                val eqReserve = if (showWaveform) 20f * density else 0f
+
+                val targetW = if (dockState == IslandDockState.NOTCH && cutoutMetrics.hasTopCenterCutout) {
+                    val holeGap = cutoutMetrics.cutoutWidthPx.toFloat().coerceIn(24f * density, 40f * density) + 8f * density
+                    val leftWing = if (surfaceStore.state.value.minimalNotch && currentState == IslandState.IDLE) 26f * density else 34f * density
+                    val rightWing = textW + eqReserve + 18f * density
+                    val balancedWing = maxOf(leftWing, rightWing).coerceAtLeast(52f * density)
+                    (holeGap + balancedWing * 2f).coerceIn(156f * density, screenWidth() * 0.90f).toInt()
+                } else {
+                    val iconReserve = 36f * density
+                    (iconReserve + textW + eqReserve + 18f * density).coerceIn(132f * density, screenWidth() * 0.86f).toInt()
+                }
+                targetW to h
+            }
+        }
+    }
+
+    private fun updateCompactSize() {
+        if (expanded) return
+        val (targetW, targetH) = computeCompactTargetSize()
+        if (abs(targetW - currentWidthPx) < 2f && abs(targetH - currentHeightPx) < 2f) return
+        animateCompactSize(targetW, targetH)
+    }
+
+    private fun animateCompactSize(targetW: Int, targetH: Int) {
+        if (expanded) return
+        sizeAnimator?.cancel()
+        val fromW = currentWidthPx
+        val fromH = currentHeightPx
+        sizeAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 250L
+            interpolator = AccelerateDecelerateInterpolator()
+            addUpdateListener { anim ->
+                val f = anim.animatedValue as Float
+                currentWidthPx = fromW + (targetW - fromW) * f
+                currentHeightPx = fromH + (targetH - fromH) * f
+                lp.width = currentWidthPx.toInt()
+                lp.height = currentHeightPx.toInt()
+                updateWindowLayout()
+                invalidate()
+            }
+            start()
+        }
+    }
+
+    private fun applyDockState(nextDock: IslandDockState, animate: Boolean) {
+        dockState = nextDock
+        surfaceStore.setDockState(nextDock)
+        val (targetW, targetH) = computeCompactTargetSize()
+        val targetX: Int
+        val targetY: Int
+        when (nextDock) {
+            IslandDockState.NOTCH -> {
+                targetX = cutoutMetrics.cutoutCenterOffsetXPx
+                targetY = DynamicIslandPhysics.computeNotchAnchorY(cutoutMetrics, targetH, density)
+            }
+            IslandDockState.TUCKED_TOP -> {
+                targetX = cutoutMetrics.cutoutCenterOffsetXPx
+                targetY = (2f * density).toInt()
+            }
+            IslandDockState.DOCKED_LEFT -> {
+                targetX = -(screenWidth().toInt() / 2 - targetW / 2)
+                targetY = lp.y.coerceIn(
+                    cutoutMetrics.statusBarHeightPx,
+                    (screenHeight() - targetH - 64f * density).toInt().coerceAtLeast(cutoutMetrics.statusBarHeightPx)
+                )
+            }
+            IslandDockState.DOCKED_RIGHT -> {
+                targetX = (screenWidth().toInt() / 2 - targetW / 2)
+                targetY = lp.y.coerceIn(
+                    cutoutMetrics.statusBarHeightPx,
+                    (screenHeight() - targetH - 64f * density).toInt().coerceAtLeast(cutoutMetrics.statusBarHeightPx)
+                )
+            }
+            IslandDockState.FLOATING -> {
+                val maxX = ((screenWidth() - targetW) / 2f).coerceAtLeast(0f).toInt()
+                targetX = lp.x.coerceIn(-maxX, maxX)
+                targetY = lp.y.coerceAtLeast(cutoutMetrics.statusBarHeightPx + (8f * density).toInt())
+            }
+        }
+        savedCompactX = targetX
+        savedCompactY = targetY
+        if (animate) {
+            animateCompactSize(targetW, targetH)
+            animateToTargetPosition(targetX, targetY)
+        } else {
+            currentWidthPx = targetW.toFloat()
+            currentHeightPx = targetH.toFloat()
+            lp.width = targetW
+            lp.height = targetH
+            lp.x = targetX
+            lp.y = targetY
+            updateWindowLayout()
+            invalidate()
+        }
+    }
+
+    private fun restoreToNotch() {
+        applyDockState(IslandDockState.NOTCH, animate = true)
+    }
+
+    private fun animateToTargetPosition(targetX: Int, targetY: Int) {
+        positionAnimator?.cancel()
+        val startX = lp.x
+        val startY = lp.y
+        positionAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 260L
+            interpolator = OvershootInterpolator(0.85f)
+            addUpdateListener { anim ->
+                val f = anim.animatedValue as Float
+                lp.x = (startX + (targetX - startX) * f).toInt()
+                lp.y = (startY + (targetY - startY) * f).toInt()
+                updateWindowLayout()
+            }
+            start()
         }
     }
 
@@ -412,7 +592,8 @@ class DynamicIsland(
 
     private fun applyExpanded(expand: Boolean) {
         if (expanded == expand) return
-        widthAnimator?.cancel()
+        sizeAnimator?.cancel()
+        positionAnimator?.cancel()
         expanded = expand
         if (expand) {
             savedCompactX = lp.x
@@ -420,47 +601,51 @@ class DynamicIsland(
             panel.visibility = VISIBLE
             panel.bringToFront()
             val targetWidth = (screenWidth() * 0.92f).coerceAtMost(420f * density).toInt()
-            val statusBarId = resources.getIdentifier("status_bar_height", "dimen", "android")
-            val statusBarHeight = if (statusBarId > 0) resources.getDimensionPixelSize(statusBarId) else (24f * density).toInt()
-            val targetHeight = (460f * density).toInt().coerceAtMost(
-                (resources.displayMetrics.heightPixels - statusBarHeight - 32f * density).toInt().coerceAtLeast((300f * density).toInt())
+            val statusBarH = cutoutMetrics.statusBarHeightPx.coerceAtLeast((28f * density).toInt())
+            val targetHeight = (468f * density).toInt().coerceAtMost(
+                (resources.displayMetrics.heightPixels - statusBarH - 24f * density).toInt().coerceAtLeast((300f * density).toInt())
             )
             lp.x = 0
-            lp.y = (8f * density).toInt() + statusBarHeight
+            lp.y = statusBarH + (6f * density).toInt()
             lp.flags = lp.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
-            animateWindowSize(targetWidth, targetHeight)
+            animateExpandSize(targetWidth, targetHeight)
         } else {
             panel.visibility = GONE
             lp.x = savedCompactX
             lp.y = savedCompactY
             lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-            animateWindowSize(currentWidthPx.toInt().coerceAtMost(screenWidth().toInt()), compactHeightPx)
+            val (targetW, targetH) = computeCompactTargetSize()
+            animateExpandSize(targetW, targetH)
             scheduleAnimation()
         }
         updateWindowLayout()
     }
 
-    private fun animateWindowSize(targetWidth: Int, targetHeight: Int) {
-        expandedWidthAnimator?.cancel()
-        expandedHeightAnimator?.cancel()
+    private fun animateExpandSize(targetWidth: Int, targetHeight: Int) {
+        sizeAnimator?.cancel()
         val fromW = width.takeIf { it > 0 } ?: lp.width
         val fromH = height.takeIf { it > 0 } ?: lp.height
-        expandedWidthAnimator = ValueAnimator.ofInt(fromW, targetWidth).apply {
+        sizeAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 240L
             interpolator = AccelerateDecelerateInterpolator()
-            addUpdateListener { lp.width = it.animatedValue as Int; updateWindowLayout() }
-            start()
-        }
-        expandedHeightAnimator = ValueAnimator.ofInt(fromH, targetHeight).apply {
-            duration = 240L
-            interpolator = AccelerateDecelerateInterpolator()
-            addUpdateListener { lp.height = it.animatedValue as Int; updateWindowLayout() }
+            addUpdateListener { anim ->
+                val f = anim.animatedValue as Float
+                val w = (fromW + (targetWidth - fromW) * f).toInt()
+                val h = (fromH + (targetHeight - fromH) * f).toInt()
+                lp.width = w
+                lp.height = h
+                if (!expanded) {
+                    currentWidthPx = w.toFloat()
+                    currentHeightPx = h.toFloat()
+                }
+                updateWindowLayout()
+            }
             start()
         }
     }
 
     private fun updateWindowLayout() {
-        try { wm.updateViewLayout(this, lp) } catch (e: Exception) { VoxynLogger.w("Island resize failed: ${e.message}", "OVERLAY") }
+        try { wm.updateViewLayout(this, lp) } catch (e: Exception) { VoxynLogger.w("Island layout failed: ${e.message}", "OVERLAY") }
     }
 
     /** Called with RMS levels from the PCM buffers of the active recognizer. */
@@ -479,7 +664,7 @@ class DynamicIsland(
     fun setSpeechActive(active: Boolean) {
         handler.post {
             speechActive = active
-            if (!active) avatarPhase = 0f
+            updateCompactSize()
             scheduleAnimation()
             invalidate()
         }
@@ -492,6 +677,8 @@ class DynamicIsland(
             mascotActive ||
                 currentState == IslandState.PROCESSING ||
                 currentState == IslandState.PLANNING ||
+                currentState == IslandState.LISTENING ||
+                currentState == IslandState.PARTIAL_TRANSCRIPT ||
                 (currentState == IslandState.SPEAKING && speechActive)
             )
         if (isShown && animationsAllowed && shouldAnimate) {
@@ -518,185 +705,147 @@ class DynamicIsland(
         }
     }
 
-    // ─── Width animation — updates WindowManager LayoutParams ──────────
-
-    private fun animateWidth(targetPx: Float) {
-        if (expanded) return
-        if (kotlin.math.abs(targetPx - currentWidthPx) < 2f) return
-        widthAnimator?.cancel()
-        widthAnimator = ValueAnimator.ofFloat(currentWidthPx, targetPx).apply {
-            duration = 280L
-            interpolator = AccelerateDecelerateInterpolator()
-            addUpdateListener { anim ->
-                currentWidthPx = anim.animatedValue as Float
-                lp.width = currentWidthPx.toInt()
-                try {
-                    wm.updateViewLayout(this@DynamicIsland, lp)
-                } catch (_: Exception) {}
-                invalidate()
-            }
-            start()
-        }
-    }
-
-    private fun screenWidth(): Float =
-        context.resources.displayMetrics.widthPixels.toFloat()
+    private fun screenWidth(): Float = context.resources.displayMetrics.widthPixels.toFloat()
+    private fun screenHeight(): Float = context.resources.displayMetrics.heightPixels.toFloat()
 
     // ─── Drawing ──────────────────────────────────────────────────────
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
+        if (expanded) return
         val w = width.toFloat()
         val h = height.toFloat()
         if (w <= 0f || h <= 0f) return
 
-        // Background pill
-        val rect = RectF(0f, 0f, w, h)
-        canvas.drawRoundRect(rect, cornerRadiusPx, cornerRadiusPx, bgPaint)
-        canvas.drawRoundRect(rect, cornerRadiusPx, cornerRadiusPx, borderPaint)
+        val radius = h / 2f
+        val inset = borderPaint.strokeWidth * 0.5f
+
+        when (dockState) {
+            IslandDockState.TUCKED_TOP -> {
+                pillRect.set(inset, inset, w - inset, h - inset)
+                bgPaint.color = Color.parseColor("#DD0B0E14")
+                canvas.drawRoundRect(pillRect, radius, radius, bgPaint)
+                canvas.drawRoundRect(pillRect, radius, radius, borderPaint)
+                canvas.drawCircle(w * 0.25f, h / 2f, 2f * density, dotPaint)
+                return
+            }
+            IslandDockState.DOCKED_LEFT, IslandDockState.DOCKED_RIGHT -> {
+                pillRect.set(inset, inset, w - inset, h - inset)
+                canvas.drawRoundRect(pillRect, radius, radius, bgPaint)
+                canvas.drawRoundRect(pillRect, radius, radius, borderPaint)
+                canvas.drawCircle(w / 2f, h * 0.36f, 3.6f * density, dotPaint)
+                // Tiny drag bar indicator
+                sheenPaint.color = Color.parseColor("#70FFFFFF")
+                canvas.drawLine(w / 2f, h * 0.54f, w / 2f, h * 0.76f, sheenPaint)
+                sheenPaint.color = Color.parseColor("#26FFFFFF")
+                return
+            }
+            IslandDockState.NOTCH, IslandDockState.FLOATING -> Unit
+        }
+
+        // Main Capsule Background + Border + Specular Top Sheen
+        pillRect.set(inset, inset, w - inset, h - inset)
+        canvas.drawRoundRect(pillRect, radius, radius, bgPaint)
+        canvas.drawRoundRect(pillRect, radius, radius, borderPaint)
+        canvas.drawLine(radius, inset + 0.8f * density, w - radius, inset + 0.8f * density, sheenPaint)
 
         val cy = h / 2f
         val textY = cy - (textPaint.ascent() + textPaint.descent()) / 2f
 
-        if (surfaceStore.state.value.minimalNotch && (currentState == IslandState.IDLE || currentState == IslandState.STOPPED)) {
-            canvas.drawRoundRect(w * .38f, cy - density, w * .62f, cy + density, density, density, dotPaint)
-            return
+        if ((currentState == IslandState.LISTENING || currentState == IslandState.PARTIAL_TRANSCRIPT) && audioLevel > 0.04f) {
+            val alpha = (audioLevel * 140f).toInt().coerceIn(0, 140)
+            voiceGlowPaint.color = Color.argb(alpha, 0, 229, 255)
+            val glowWidth = (10f + audioLevel * w * 0.20f).coerceAtMost(w * 0.38f)
+            voiceGlowRect.set(w / 2f - glowWidth, h - 3f * density, w / 2f + glowWidth, h + 1.5f * density)
+            canvas.drawOval(voiceGlowRect, voiceGlowPaint)
         }
 
         val showPet = surfaceStore.state.value.mascotEnabled && !surfaceStore.state.value.minimalNotch
-        if (showPet) {
-            val petCx = 23f * density
-            val petRadius = 13f * density
-            val reactionOverride = petBehaviour.currentReaction()?.first
-            val effectivePetState = if (reactionOverride != null) petState.copy(expression = reactionOverride) else petState
+        val hasCenterCutout = dockState == IslandDockState.NOTCH && cutoutMetrics.hasTopCenterCutout
+        val showWaveform = currentState == IslandState.LISTENING ||
+            currentState == IslandState.PARTIAL_TRANSCRIPT ||
+            (currentState == IslandState.SPEAKING && speechActive)
 
-            if ((currentState == IslandState.LISTENING || currentState == IslandState.PARTIAL_TRANSCRIPT) && audioLevel > 0.04f) {
-                val alpha = (audioLevel * 125f).toInt().coerceIn(0, 125)
-                voiceGlowPaint.color = Color.argb(alpha, 0, 229, 255)
-                val glowWidth = (8f + audioLevel * w * 0.22f).coerceAtMost(w * 0.36f)
-                voiceGlowRect.set(w / 2f - glowWidth, h - 3f * density, w / 2f + glowWidth, h + 2f * density)
-                canvas.drawOval(voiceGlowRect, voiceGlowPaint)
+        if (hasCenterCutout) {
+            // Dual-wing OxygenOS Live Alert layout straddling the center camera punch-hole
+            val holeHalf = (cutoutMetrics.cutoutWidthPx / 2f).coerceIn(12f * density, 20f * density) + 4f * density
+            val leftWingRight = (w / 2f - holeHalf).coerceAtLeast(24f * density)
+            val rightWingLeft = (w / 2f + holeHalf).coerceAtMost(w - 24f * density)
+
+            // Left Wing: Pet or State Orb
+            val leftCx = (leftWingRight / 2f).coerceIn(h * 0.48f, leftWingRight - 8f * density)
+            drawLeadingGlyph(canvas, leftCx, cy, h, showPet)
+
+            // Right Wing: Text + optional live audio equalizer bars
+            val eqReserve = if (showWaveform) 20f * density else 0f
+            val availableTextW = (w - rightWingLeft - eqReserve - 10f * density).coerceAtLeast(20f)
+            val clipped = TextUtils.ellipsize(statusText, textPaint, availableTextW, TextUtils.TruncateAt.END).toString()
+            canvas.drawText(clipped, rightWingLeft + 2f * density, textY, textPaint)
+            if (showWaveform) {
+                drawEqualizerBars(canvas, w - 12f * density, cy, h * 0.50f)
             }
-
-            petRenderer.draw(canvas, petCx, cy, petRadius, effectivePetState, petMotion)
-
-            val textStartX = 43f * density
-            if (currentState == IslandState.SUCCESS || currentState == IslandState.ERROR) {
-                val availableW = (w - textStartX - 10f * density).coerceAtLeast(10f)
-                val textW = textPaint.measureText(statusText)
-                val tx = textStartX + ((availableW - textW) / 2f).coerceAtLeast(0f)
-                canvas.drawText(statusText, tx, textY, textPaint)
-            } else {
-                canvas.drawText(statusText, textStartX, textY, textPaint)
-            }
-            return
-        }
-
-        when (currentState) {
-            IslandState.STOPPED, IslandState.IDLE -> {
-                if (surfaceStore.state.value.minimalNotch) {
-                    canvas.drawRoundRect(w * .38f, cy - density, w * .62f, cy + density, density, density, dotPaint)
-                    return
-                }
-                if (surfaceStore.state.value.mascotEnabled && currentState == IslandState.IDLE) {
-                    // A single short blink every few seconds; idle draws otherwise stay event-driven.
-                    val eyeHeight = if (restingEyesClosed) 1f * density else 5f * density
-                    canvas.drawRoundRect(12f * density, cy - eyeHeight / 2f, 15f * density, cy + eyeHeight / 2f, density, density, dotPaint)
-                    canvas.drawRoundRect(20f * density, cy - eyeHeight / 2f, 23f * density, cy + eyeHeight / 2f, density, density, dotPaint)
-                    canvas.drawText(statusText, 34f * density, textY, textPaint)
-                    return
-                }
-                val dotR  = 4f * density
-                val dotCx = cornerRadiusPx
-                canvas.drawCircle(dotCx, cy, dotR, dotPaint)
-                canvas.drawText(statusText, dotCx + dotR + 6 * density, textY, textPaint)
-            }
-
-            IslandState.LISTENING, IslandState.PARTIAL_TRANSCRIPT -> {
-                // Pulsing dot + text
-                val dotR  = 4f * density + audioLevel * 4f * density
-                val dotCx = cornerRadiusPx
-                if (audioLevel > 0.04f) {
-                    val alpha = (audioLevel * 125f).toInt().coerceIn(0, 125)
-                    voiceGlowPaint.color = Color.argb(alpha, 0, 229, 255)
-                    val glowWidth = (8f + audioLevel * w * 0.22f).coerceAtMost(w * 0.36f)
-                    voiceGlowRect.set(w / 2f - glowWidth, h - 3f * density, w / 2f + glowWidth, h + 2f * density)
-                    canvas.drawOval(voiceGlowRect, voiceGlowPaint)
-                    canvas.drawCircle(dotCx, cy, dotR + 2f * density, voiceGlowPaint)
-                }
-                canvas.drawCircle(dotCx, cy, dotR, dotPaint)
-                canvas.drawText(statusText, dotCx + 4f * density + dotR + 4 * density, textY, textPaint)
-            }
-
-            IslandState.PROCESSING, IslandState.PLANNING -> {
-                // Compact native Thinking Orb: one core and three orbiting particles.
-                val centerX = 19f * density
-                val orbitR = 6f * density
-                val baseAngle = Math.toRadians(spinnerAngle.toDouble())
-                val particleColors = ORB_COLORS
-                for (i in 0..2) {
-                    val angle = baseAngle + i * (Math.PI * 2.0 / 3.0)
-                    val x = centerX + kotlin.math.cos(angle).toFloat() * orbitR
-                    val y = cy + kotlin.math.sin(angle).toFloat() * orbitR
-                    orbPaint.color = particleColors[i]
-                    orbGlowPaint.color = Color.argb(90, Color.red(particleColors[i]), Color.green(particleColors[i]), Color.blue(particleColors[i]))
-                    canvas.drawCircle(x, y, (2.2f + if (i == 0) 0.4f else 0f) * density, orbGlowPaint)
-                    canvas.drawCircle(x, y, (1.4f + if (i == 0) 0.35f else 0f) * density, orbPaint)
-                }
-                orbPaint.color = ORB_CORE_COLOR
-                orbGlowPaint.color = ORB_GLOW_COLOR
-                canvas.drawCircle(centerX, cy, 4f * density, orbGlowPaint)
-                canvas.drawCircle(centerX, cy, 2.1f * density, orbPaint)
-                canvas.drawText(statusText, 34f * density, textY, textPaint)
-            }
-
-            IslandState.SPEAKING -> {
-                drawBotAvatar(canvas, 21f * density, cy)
-                canvas.drawText(statusText, 40f * density, textY, textPaint)
-            }
-
-            IslandState.EXECUTING, IslandState.VERIFYING -> {
-                val r = 4f * density
-                canvas.drawCircle(18f * density, cy, r, dotPaint)
-                canvas.drawText(statusText, 34f * density, textY, textPaint)
-            }
-
-            IslandState.RECOVERING,
-            IslandState.CONFIRMATION -> {
-                val tx = cornerRadiusPx
-                canvas.drawText(statusText, tx, textY, textPaint)
-            }
-
-            IslandState.SUCCESS,
-            IslandState.ERROR -> {
-                // Center-aligned text
-                val textW = textPaint.measureText(statusText)
-                val tx = (w - textW) / 2f
-                canvas.drawText(statusText, tx, textY, textPaint)
+        } else {
+            // Free-floating or no-cutout layout: [Leading Glyph] [Status] [Waveform]
+            val glyphCx = h * 0.54f
+            drawLeadingGlyph(canvas, glyphCx, cy, h, showPet)
+            val textStartX = glyphCx + h * 0.46f
+            val eqReserve = if (showWaveform) 22f * density else 0f
+            val availableW = (w - textStartX - eqReserve - 10f * density).coerceAtLeast(16f)
+            val clipped = TextUtils.ellipsize(statusText, textPaint, availableW, TextUtils.TruncateAt.END).toString()
+            canvas.drawText(clipped, textStartX, textY, textPaint)
+            if (showWaveform) {
+                drawEqualizerBars(canvas, w - 13f * density, cy, h * 0.50f)
             }
         }
     }
 
-    /** A compact, dimensional bot avatar; mouth motion runs only during real TTS playback. */
-    private fun drawBotAvatar(canvas: Canvas, cx: Float, cy: Float) {
-        val bob = if (speechActive && animationsAllowed) kotlin.math.sin(avatarPhase * 0.5f) * 0.45f * density else 0f
-        val faceY = cy + bob
-        avatarHeadRect.set(cx - 6f * density, faceY - 6f * density, cx + 6f * density, faceY + 5f * density)
-        canvas.drawRoundRect(avatarHeadRect, 4f * density, 4f * density, avatarPaint)
-        canvas.drawRoundRect(avatarHeadRect, 4f * density, 4f * density, avatarRimPaint)
-        avatarFeaturePaint.color = BOT_EYE_COLOR
-        canvas.drawCircle(cx - 2.2f * density, faceY - 1f * density, 1f * density, avatarFeaturePaint)
-        canvas.drawCircle(cx + 2.2f * density, faceY - 1f * density, 1f * density, avatarFeaturePaint)
-        avatarFeaturePaint.color = BOT_MOUTH_COLOR
-        val mouthOpen = if (speechActive && animationsAllowed) (0.5f + 0.5f * kotlin.math.sin(avatarPhase * 2f)).toFloat() else 0f
-        val mouthHeight = (0.7f + mouthOpen * 2f) * density
-        avatarMouthRect.set(cx - 1.4f * density, faceY + 1.8f * density, cx + 1.4f * density, faceY + 1.8f * density + mouthHeight)
-        canvas.drawRoundRect(avatarMouthRect, 1f * density, 1f * density, avatarFeaturePaint)
-        avatarFeaturePaint.color = BOT_ACCENT_COLOR
-        canvas.drawRect(cx - 0.45f * density, faceY - 8f * density, cx + 0.45f * density, faceY - 5.5f * density, avatarFeaturePaint)
-        canvas.drawCircle(cx, faceY - 8f * density, 1f * density, avatarFeaturePaint)
-        avatarBodyRect.set(cx - 4f * density, faceY + 5.5f * density, cx + 4f * density, faceY + 8f * density)
-        canvas.drawRoundRect(avatarBodyRect, 1.2f * density, 1.2f * density, avatarFeaturePaint)
+    private fun drawLeadingGlyph(canvas: Canvas, cx: Float, cy: Float, pillH: Float, showPet: Boolean) {
+        if (showPet) {
+            val petRadius = (pillH * 0.34f).coerceIn(9.5f * density, 13f * density)
+            val reactionOverride = petBehaviour.currentReaction()?.first
+            val effectivePetState = if (reactionOverride != null) petState.copy(expression = reactionOverride) else petState
+            petRenderer.draw(canvas, cx, cy, petRadius, effectivePetState, petMotion)
+            return
+        }
+
+        when (currentState) {
+            IslandState.PROCESSING, IslandState.PLANNING -> {
+                val orbitR = 5.2f * density
+                val baseAngle = Math.toRadians(spinnerAngle.toDouble())
+                for (i in 0..2) {
+                    val angle = baseAngle + i * (Math.PI * 2.0 / 3.0)
+                    val x = cx + kotlin.math.cos(angle).toFloat() * orbitR
+                    val y = cy + sin(angle).toFloat() * orbitR
+                    orbPaint.color = ORB_COLORS[i]
+                    orbGlowPaint.color = Color.argb(90, Color.red(ORB_COLORS[i]), Color.green(ORB_COLORS[i]), Color.blue(ORB_COLORS[i]))
+                    canvas.drawCircle(x, y, 2.0f * density, orbGlowPaint)
+                    canvas.drawCircle(x, y, 1.3f * density, orbPaint)
+                }
+                orbPaint.color = ORB_CORE_COLOR
+                canvas.drawCircle(cx, cy, 1.9f * density, orbPaint)
+            }
+            else -> {
+                val pulse = if (currentState == IslandState.LISTENING || currentState == IslandState.PARTIAL_TRANSCRIPT) {
+                    audioLevel * 2.5f * density
+                } else 0f
+                canvas.drawCircle(cx, cy, 4.2f * density + pulse, dotPaint)
+            }
+        }
+    }
+
+    private fun drawEqualizerBars(canvas: Canvas, rightEdgeX: Float, cy: Float, maxH: Float) {
+        val barW = 2.1f * density
+        val gap = 1.6f * density
+        val totalBars = 4
+        val startX = rightEdgeX - (totalBars * barW + (totalBars - 1) * gap)
+        val levelBoost = (0.28f + audioLevel * 0.72f).coerceIn(0.28f, 1f)
+        for (i in 0 until totalBars) {
+            val wave = (0.35f + 0.65f * abs(sin(eqPhase + i * 0.9f))) * levelBoost
+            val barH = (maxH * wave).coerceAtLeast(3.5f * density)
+            val x = startX + i * (barW + gap)
+            eqBarRect.set(x, cy - barH / 2f, x + barW, cy + barH / 2f)
+            canvas.drawRoundRect(eqBarRect, barW / 2f, barW / 2f, eqPaint)
+        }
     }
 
     private companion object {
@@ -706,29 +855,29 @@ class DynamicIsland(
             Color.rgb(255, 243, 205)
         )
         val ORB_CORE_COLOR = Color.rgb(255, 209, 128)
-        val ORB_GLOW_COLOR = Color.argb(136, 255, 171, 0)
-        val BOT_EYE_COLOR = Color.rgb(224, 247, 250)
-        val BOT_MOUTH_COLOR = Color.rgb(0, 77, 90)
-        val BOT_ACCENT_COLOR = Color.rgb(0, 184, 212)
     }
 
-    // ─── Touch ────────────────────────────────────────────────────────
+    // ─── Touch & Pushable Gesture Physics ─────────────────────────────
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (expanded) return true
-        val touchSlopPx = 18f * density
-        when (event.action) {
+        val touchSlopPx = 14f * density
+        when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                positionAnimator?.cancel()
+                velocityTracker?.recycle()
+                velocityTracker = VelocityTracker.obtain().apply { addMovement(event) }
                 touchDownX = event.rawX
                 touchDownY = event.rawY
                 touchDownMs = System.currentTimeMillis()
                 startLpX = lp.x
                 startLpY = lp.y
                 isDragging = false
-                handler.postDelayed(longPressRunnable, 600L)
+                handler.postDelayed(longPressRunnable, 550L)
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
+                velocityTracker?.addMovement(event)
                 val dx = event.rawX - touchDownX
                 val dy = event.rawY - touchDownY
                 if (!isDragging && (abs(dx) > touchSlopPx || abs(dy) > touchSlopPx)) {
@@ -737,10 +886,9 @@ class DynamicIsland(
                     pendingSingleTapRunnable?.let(handler::removeCallbacks)
                 }
                 if (isDragging) {
-                    val maxX = ((screenWidth() - currentWidthPx) / 2f).coerceAtLeast(0f).toInt()
-                    val statusBarId = resources.getIdentifier("status_bar_height", "dimen", "android")
-                    val minY = if (statusBarId > 0) (resources.getDimensionPixelSize(statusBarId) * 0.25f).toInt() else (4 * density).toInt()
-                    val maxY = (resources.displayMetrics.heightPixels - compactHeightPx - (48 * density).toInt()).coerceAtLeast(minY)
+                    val maxX = (screenWidth() / 2f).toInt()
+                    val minY = (2f * density).toInt()
+                    val maxY = (screenHeight() - currentHeightPx - 48f * density).toInt().coerceAtLeast(minY)
                     lp.x = (startLpX + dx.toInt()).coerceIn(-maxX, maxX)
                     lp.y = (startLpY + dy.toInt()).coerceIn(minY, maxY)
                     updateWindowLayout()
@@ -749,20 +897,63 @@ class DynamicIsland(
             }
             MotionEvent.ACTION_UP -> {
                 handler.removeCallbacks(longPressRunnable)
+                velocityTracker?.addMovement(event)
+                velocityTracker?.computeCurrentVelocity(1000)
+                val vx = velocityTracker?.xVelocity ?: 0f
+                val vy = velocityTracker?.yVelocity ?: 0f
+                velocityTracker?.recycle()
+                velocityTracker = null
+
                 if (isDragging) {
                     isDragging = false
-                    snapPositionToEdgeOrCenter()
+                    val snap = DynamicIslandPhysics.resolveGestureSnap(
+                        currentX = lp.x,
+                        currentY = lp.y,
+                        velocityXPxPerSec = vx,
+                        velocityYPxPerSec = vy,
+                        screenWidthPx = screenWidth().toInt(),
+                        screenHeightPx = screenHeight().toInt(),
+                        pillWidthPx = currentWidthPx.toInt(),
+                        pillHeightPx = currentHeightPx.toInt(),
+                        metrics = cutoutMetrics,
+                        density = density
+                    )
+                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    if (snap.dockState == IslandDockState.FLOATING) {
+                        dockState = IslandDockState.FLOATING
+                        surfaceStore.setDockState(IslandDockState.FLOATING)
+                        savedCompactX = snap.targetX
+                        savedCompactY = snap.targetY
+                        updateCompactSize()
+                        animateToTargetPosition(snap.targetX, snap.targetY)
+                    } else {
+                        if (snap.dockState == IslandDockState.DOCKED_LEFT || snap.dockState == IslandDockState.DOCKED_RIGHT) {
+                            lp.y = snap.targetY
+                        }
+                        applyDockState(snap.dockState, animate = true)
+                    }
                     return true
                 }
+
                 val dt = System.currentTimeMillis() - touchDownMs
                 val dx = abs(event.rawX - touchDownX)
                 val dy = abs(event.rawY - touchDownY)
-                if (dt < 600L && dx < touchSlopPx && dy < touchSlopPx) {
+                if (dt < 550L && dx < touchSlopPx && dy < touchSlopPx) {
+                    // Tapping a tucked/edge-docked handle pops the Dynamic Island right back to the notch!
+                    if (dockState == IslandDockState.TUCKED_TOP ||
+                        dockState == IslandDockState.DOCKED_LEFT ||
+                        dockState == IslandDockState.DOCKED_RIGHT
+                    ) {
+                        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        restoreToNotch()
+                        return true
+                    }
+
                     val now = System.currentTimeMillis()
-                    if (now - lastTapUpMs < 260L) {
-                        // Double tap -> playful pet reaction without expanding or issuing a command
+                    if (now - lastTapUpMs < 250L) {
                         pendingSingleTapRunnable?.let(handler::removeCallbacks)
                         lastTapUpMs = 0L
+                        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                         petBehaviour.triggerInteraction(PetInteractionType.DOUBLE_TAP, petState.character, context)
                         petSoundManager.play(PetSoundEffect.HAPPY_REACTION, petState)
                         scheduleAnimation()
@@ -775,36 +966,20 @@ class DynamicIsland(
                             performClick()
                         }
                         pendingSingleTapRunnable = r
-                        handler.postDelayed(r, 270L)
+                        handler.postDelayed(r, 250L)
                     }
                 }
                 return true
             }
             MotionEvent.ACTION_CANCEL -> {
                 handler.removeCallbacks(longPressRunnable)
+                velocityTracker?.recycle()
+                velocityTracker = null
                 isDragging = false
                 return true
             }
         }
         return super.onTouchEvent(event)
-    }
-
-    private fun snapPositionToEdgeOrCenter() {
-        val maxX = ((screenWidth() - currentWidthPx) / 2f).coerceAtLeast(0f).toInt()
-        val snapTargetX = when {
-            lp.x < -maxX * 0.45f -> -maxX
-            lp.x > maxX * 0.45f -> maxX
-            else -> 0
-        }
-        ValueAnimator.ofInt(lp.x, snapTargetX).apply {
-            duration = 180L
-            interpolator = AccelerateDecelerateInterpolator()
-            addUpdateListener {
-                lp.x = it.animatedValue as Int
-                updateWindowLayout()
-            }
-            start()
-        }
     }
 
     override fun performClick(): Boolean {

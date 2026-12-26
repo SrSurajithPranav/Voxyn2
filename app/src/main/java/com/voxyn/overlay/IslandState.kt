@@ -17,6 +17,15 @@ enum class IslandState {
     ERROR
 }
 
+/** Spatial docking states so the Dynamic Island wraps the notch or tucks away cleanly for games. */
+enum class IslandDockState {
+    NOTCH,
+    FLOATING,
+    TUCKED_TOP,
+    DOCKED_LEFT,
+    DOCKED_RIGHT
+}
+
 /** Maps only known backend events. Unknown values must be logged and ignored, never shown as idle. */
 fun islandStateFromPipeline(value: String): IslandState? = when (value.trim().uppercase()) {
     "STOPPED" -> IslandState.STOPPED

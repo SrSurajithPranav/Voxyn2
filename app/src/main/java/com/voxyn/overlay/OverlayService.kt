@@ -110,6 +110,16 @@ class OverlayService : Service() {
         super.onDestroy()
     }
 
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val windowManager = wm ?: return
+        val metrics = resolveCutoutMetrics(windowManager)
+        dynamicIsland?.onConfigurationUpdated(
+            metrics = metrics,
+            isLandscape = newConfig.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+        )
+    }
+
     // ─── Island creation ──────────────────────────────────────────────
 
     private fun showDynamicIsland() {
@@ -122,11 +132,14 @@ class OverlayService : Service() {
             wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
             val windowManager = wm ?: return
             val density = resources.displayMetrics.density
-            val topMarginPx = (8 * density).toInt()
-
-            // Fixed size layout — DynamicIsland manages its own width via animation
-            val initialWidthPx = (160 * density).toInt()
-            val heightPx = (46 * density).toInt()
+            val cutoutMetrics = resolveCutoutMetrics(windowManager)
+            val heightPx = computeCompactHeightPx(cutoutMetrics, density)
+            val initialWidthPx = if (cutoutMetrics.hasTopCenterCutout) {
+                (176f * density).toInt()
+            } else {
+                (148f * density).toInt()
+            }
+            val notchY = DynamicIslandPhysics.computeNotchAnchorY(cutoutMetrics, heightPx, density)
 
             layoutParams = WindowManager.LayoutParams(
                 initialWidthPx,
@@ -138,18 +151,26 @@ class OverlayService : Service() {
                     WindowManager.LayoutParams.TYPE_PHONE,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                         WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
                         WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                         WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
                 PixelFormat.TRANSLUCENT
             ).apply {
                 gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-                y = topMarginPx
+                x = cutoutMetrics.cutoutCenterOffsetXPx
+                y = notchY
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
             }
 
             val island = DynamicIsland(
                 this,
                 windowManager,
                 layoutParams!!,
+                cutoutMetrics,
                 surfaceStore,
                 todoRepository,
                 mediaRepository,
@@ -165,12 +186,17 @@ class OverlayService : Service() {
 
             windowManager.addView(island, layoutParams)
             islandReady = true
-            VoxynLogger.i("DynamicIsland overlay added (120dp × 36dp @ y=8dp, top-center)", "OVERLAY")
+            val isLandscape = resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+            island.onConfigurationUpdated(cutoutMetrics, isLandscape)
+            VoxynLogger.i(
+                "DynamicIsland added (${initialWidthPx}x${heightPx}px @ x=${layoutParams!!.x}, y=$notchY, cutout=${cutoutMetrics.hasTopCenterCutout})",
+                "OVERLAY"
+            )
 
             // Apply any state that arrived before we were ready
             pendingState?.let {
                 pendingState = null
-                handler.postDelayed({ dynamicIsland?.renderState(surfaceStore.state.value) }, 100L)
+                handler.postDelayed({ dynamicIsland?.renderState(surfaceStore.state.value) }, 80L)
             }
 
         } catch (e: Exception) {
@@ -178,6 +204,67 @@ class OverlayService : Service() {
             dynamicIsland = null
             islandReady = false
         }
+    }
+
+    private fun computeCompactHeightPx(metrics: CutoutMetrics, density: Float): Int {
+        val cutoutH = (metrics.cutoutBottomPx - metrics.cutoutTopPx).coerceAtLeast(0)
+        val minH = (32f * density).toInt()
+        val maxH = (38f * density).toInt()
+        return if (metrics.hasTopCenterCutout && cutoutH > 0) {
+            (cutoutH + (6f * density).toInt()).coerceIn(minH, maxH)
+        } else {
+            (34f * density).toInt()
+        }
+    }
+
+    private fun resolveCutoutMetrics(windowManager: WindowManager): CutoutMetrics {
+        val density = resources.displayMetrics.density
+        val statusBarId = resources.getIdentifier("status_bar_height", "dimen", "android")
+        val fallbackStatusH = if (statusBarId > 0) resources.getDimensionPixelSize(statusBarId) else (32f * density).toInt()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val metrics = windowManager.currentWindowMetrics
+            val bounds = metrics.bounds
+            val screenW = bounds.width().coerceAtLeast(resources.displayMetrics.widthPixels)
+            val insets = metrics.windowInsets
+            val statusTop = insets.getInsetsIgnoringVisibility(android.view.WindowInsets.Type.statusBars()).top
+                .takeIf { it > 0 } ?: fallbackStatusH
+            val cutout = insets.displayCutout
+            if (cutout != null && cutout.boundingRects.isNotEmpty()) {
+                val topRect = cutout.boundingRects.firstOrNull { rect ->
+                    rect.top < statusTop && rect.width() > 0 && rect.height() > 0
+                }
+                if (topRect != null) {
+                    val offsetFromCenter = topRect.centerX() - screenW / 2
+                    val isTopCenter = kotlin.math.abs(offsetFromCenter) < (screenW * 0.22f)
+                    return CutoutMetrics(
+                        statusBarHeightPx = statusTop,
+                        cutoutTopPx = topRect.top,
+                        cutoutBottomPx = topRect.bottom,
+                        cutoutWidthPx = topRect.width(),
+                        cutoutCenterOffsetXPx = if (isTopCenter) offsetFromCenter else 0,
+                        hasTopCenterCutout = isTopCenter
+                    )
+                }
+            }
+            return CutoutMetrics(
+                statusBarHeightPx = statusTop,
+                cutoutTopPx = 0,
+                cutoutBottomPx = 0,
+                cutoutWidthPx = 0,
+                cutoutCenterOffsetXPx = 0,
+                hasTopCenterCutout = false
+            )
+        }
+
+        return CutoutMetrics(
+            statusBarHeightPx = fallbackStatusH,
+            cutoutTopPx = 0,
+            cutoutBottomPx = 0,
+            cutoutWidthPx = 0,
+            cutoutCenterOffsetXPx = 0,
+            hasTopCenterCutout = false
+        )
     }
 
     private fun removeDynamicIsland() {

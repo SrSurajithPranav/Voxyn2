@@ -19,6 +19,8 @@ data class IslandSurfaceState(
     val expanded: Boolean = false,
     val mascotEnabled: Boolean = true,
     val minimalNotch: Boolean = false,
+    val dockState: IslandDockState = IslandDockState.NOTCH,
+    val autoStealthLandscape: Boolean = true,
     val verifiedTranscript: String? = null,
     val recentAction: String? = null,
     val verificationOutcome: String? = null,
@@ -45,7 +47,8 @@ class IslandSurfaceStore(
                 _state.update {
                     it.copy(
                         mascotEnabled = values[MASCOT_ENABLED] ?: true,
-                        minimalNotch = values[MINIMAL_NOTCH] ?: false
+                        minimalNotch = values[MINIMAL_NOTCH] ?: false,
+                        autoStealthLandscape = values[AUTO_STEALTH_LANDSCAPE] ?: true
                     )
                 }
             }
@@ -145,6 +148,10 @@ class IslandSurfaceStore(
         _state.update { it.copy(expanded = expanded) }
     }
 
+    fun setDockState(dockState: IslandDockState) {
+        _state.update { it.copy(dockState = dockState) }
+    }
+
     fun setBattery(percent: Int?, isCharging: Boolean) {
         _state.update { it.copy(batteryPercent = percent?.coerceIn(0, 100), charging = isCharging) }
     }
@@ -161,6 +168,11 @@ class IslandSurfaceStore(
     suspend fun setMinimalNotch(enabled: Boolean) {
         _state.update { it.copy(minimalNotch = enabled) }
         preferences.edit { it[MINIMAL_NOTCH] = enabled }
+    }
+
+    suspend fun setAutoStealthLandscape(enabled: Boolean) {
+        _state.update { it.copy(autoStealthLandscape = enabled) }
+        preferences.edit { it[AUTO_STEALTH_LANDSCAPE] = enabled }
     }
 
     private fun defaultLabel(state: IslandState): String = when (state) {
@@ -182,5 +194,6 @@ class IslandSurfaceStore(
     private companion object {
         val MASCOT_ENABLED = booleanPreferencesKey("island_mascot_enabled")
         val MINIMAL_NOTCH = booleanPreferencesKey("island_minimal_notch")
+        val AUTO_STEALTH_LANDSCAPE = booleanPreferencesKey("island_auto_stealth_landscape")
     }
 }

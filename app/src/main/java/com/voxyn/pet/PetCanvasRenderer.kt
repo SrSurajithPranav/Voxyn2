@@ -17,9 +17,15 @@ import kotlin.math.sin
 class PetCanvasRenderer {
 
     private val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val highlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = Color.argb(72, 255, 255, 255)
+    }
     private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val earPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val innerEarPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val eyePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val eyeRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val catchlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
         color = Color.WHITE
@@ -31,6 +37,10 @@ class PetCanvasRenderer {
         strokeJoin = Paint.Join.ROUND
     }
     private val mouthFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val tonguePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = Color.parseColor("#FF758F")
+    }
     private val accessoryPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val accessoryStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -39,7 +49,7 @@ class PetCanvasRenderer {
     private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = Color.argb(60, 0, 0, 0)
+        color = Color.argb(54, 0, 0, 0)
     }
 
     private val bodyPath = Path()
@@ -65,17 +75,19 @@ class PetCanvasRenderer {
 
         // Subtle ambient aura for listening / celebrating / charging
         if (expr == PetExpression.LISTENING_ATTENTIVE || expr == PetExpression.CELEBRATING || expr == PetExpression.CHARGING) {
-            val pulse = 1f + motion.audioLevel * 0.25f
-            glowPaint.color = Color.argb(if (expr == PetExpression.CELEBRATING) 70 else 48, Color.red(theme.accentArgb), Color.green(theme.accentArgb), Color.blue(theme.accentArgb))
-            canvas.drawCircle(cx, cy, radius * 1.28f * pulse, glowPaint)
+            val pulse = 1f + motion.audioLevel * 0.28f
+            glowPaint.color = Color.argb(if (expr == PetExpression.CELEBRATING) 85 else 56, Color.red(theme.accentArgb), Color.green(theme.accentArgb), Color.blue(theme.accentArgb))
+            canvas.drawCircle(cx, cy, radius * 1.30f * pulse, glowPaint)
         }
 
-        // Ground shadow
-        tempRect.set(cx - radius * 0.72f, cy + radius * 0.78f, cx + radius * 0.72f, cy + radius * 1.02f)
-        canvas.drawOval(tempRect, shadowPaint)
+        // Soft ground shadow (skip at ultra-tiny notch sizes so pill looks clean)
+        if (radius >= 14f) {
+            tempRect.set(cx - radius * 0.68f, cy + radius * 0.80f, cx + radius * 0.68f, cy + radius * 1.02f)
+            canvas.drawOval(tempRect, shadowPaint)
+        }
 
         canvas.save()
-        val yOffset = motion.bounceY * radius * 0.35f
+        val yOffset = motion.bounceY * radius * 0.30f
         canvas.translate(cx, cy + yOffset)
         canvas.rotate(motion.tiltDeg)
         canvas.scale(motion.squashX, motion.squashY)
@@ -108,22 +120,27 @@ class PetCanvasRenderer {
         bodyPath.close()
 
         canvas.drawPath(bodyPath, bodyPaint)
-        rimPaint.color = Color.argb(180, Color.red(theme.rimArgb), Color.green(theme.rimArgb), Color.blue(theme.rimArgb))
+
+        // Specular plush crown highlight
+        tempRect.set(-bw * 0.54f, -bh * 0.82f, bw * 0.42f, -bh * 0.30f)
+        canvas.drawOval(tempRect, highlightPaint)
+
+        rimPaint.color = Color.argb(195, Color.red(theme.rimArgb), Color.green(theme.rimArgb), Color.blue(theme.rimArgb))
         rimPaint.strokeWidth = (radius * 0.08f).coerceAtLeast(0.8f)
         canvas.drawPath(bodyPath, rimPaint)
 
         // 3. Tiny arms
         drawArms(canvas, radius, theme, motion.armWave, expr)
 
-        // 4. Cheeks
+        // 4. Rosy cheeks
         val cheekAlpha = when (expr) {
-            PetExpression.POKE_HAPPY, PetExpression.CELEBRATING, PetExpression.DOUBLE_TAP_PLAYFUL -> 175
-            PetExpression.CONCERNED -> 60
-            else -> 115
+            PetExpression.POKE_HAPPY, PetExpression.CELEBRATING, PetExpression.DOUBLE_TAP_PLAYFUL -> 190
+            PetExpression.CONCERNED -> 65
+            else -> 125
         }
         cheekPaint.color = Color.argb(cheekAlpha, Color.red(theme.cheekArgb), Color.green(theme.cheekArgb), Color.blue(theme.cheekArgb))
-        canvas.drawOval(-radius * 0.58f, radius * 0.04f, -radius * 0.32f, radius * 0.22f, cheekPaint)
-        canvas.drawOval(radius * 0.32f, radius * 0.04f, radius * 0.58f, radius * 0.22f, cheekPaint)
+        canvas.drawOval(-radius * 0.58f, radius * 0.05f, -radius * 0.31f, radius * 0.23f, cheekPaint)
+        canvas.drawOval(radius * 0.31f, radius * 0.05f, radius * 0.58f, radius * 0.23f, cheekPaint)
 
         // 5. Eyes
         drawEyes(canvas, radius, theme, expr, motion)
@@ -152,6 +169,7 @@ class PetCanvasRenderer {
         perk: Float
     ) {
         earPaint.color = theme.bodyMidArgb
+        innerEarPaint.color = Color.argb(145, Color.red(theme.rimArgb), Color.green(theme.rimArgb), Color.blue(theme.rimArgb))
         val lift = (perk - 0.5f) * r * 0.22f
         val spread = r * (0.48f + (1f - perk) * 0.14f)
         for (sign in intArrayOf(-1, 1)) {
@@ -160,27 +178,46 @@ class PetCanvasRenderer {
                 PetEarStyle.CLOUD_SPROUT -> {
                     earPath.moveTo(sign * r * 0.26f, -r * 0.72f)
                     earPath.cubicTo(
-                        sign * (spread + r * 0.18f), -r * (1.16f + perk * 0.18f) - lift,
-                        sign * (spread + r * 0.30f), -r * 0.62f,
+                        sign * (spread + r * 0.20f), -r * (1.18f + perk * 0.18f) - lift,
+                        sign * (spread + r * 0.32f), -r * 0.62f,
                         sign * r * 0.68f, -r * 0.42f
                     )
+                    earPath.close()
+                    canvas.drawPath(earPath, earPaint)
+                    canvas.drawCircle(sign * (spread + r * 0.08f), -r * (0.86f + perk * 0.08f) - lift * 0.5f, r * 0.11f, innerEarPaint)
                 }
                 PetEarStyle.ASTRO_TUFT -> {
-                    earPath.moveTo(sign * r * 0.22f, -r * 0.75f)
-                    earPath.lineTo(sign * (spread + r * 0.22f), -r * (1.26f + perk * 0.22f) - lift)
-                    earPath.lineTo(sign * r * 0.72f, -r * 0.38f)
+                    earPath.moveTo(sign * r * 0.22f, -r * 0.74f)
+                    earPath.lineTo(sign * (spread + r * 0.24f), -r * (1.28f + perk * 0.22f) - lift)
+                    earPath.lineTo(sign * r * 0.74f, -r * 0.36f)
+                    earPath.close()
+                    canvas.drawPath(earPath, earPaint)
+
+                    earPath.reset()
+                    earPath.moveTo(sign * r * 0.32f, -r * 0.72f)
+                    earPath.lineTo(sign * (spread + r * 0.16f), -r * (1.12f + perk * 0.16f) - lift)
+                    earPath.lineTo(sign * r * 0.62f, -r * 0.48f)
+                    earPath.close()
+                    canvas.drawPath(earPath, innerEarPaint)
                 }
                 PetEarStyle.LEAF_BUD -> {
                     earPath.moveTo(sign * r * 0.18f, -r * 0.78f)
                     earPath.cubicTo(
-                        sign * r * 0.22f, -r * (1.28f + perk * 0.12f),
-                        sign * (spread + r * 0.28f), -r * 1.05f,
+                        sign * r * 0.22f, -r * (1.30f + perk * 0.14f),
+                        sign * (spread + r * 0.30f), -r * 1.05f,
                         sign * r * 0.54f, -r * 0.64f
+                    )
+                    earPath.close()
+                    canvas.drawPath(earPath, earPaint)
+                    mouthPaint.color = theme.rimArgb
+                    mouthPaint.strokeWidth = (r * 0.055f).coerceAtLeast(0.7f)
+                    canvas.drawLine(
+                        sign * r * 0.26f, -r * 0.76f,
+                        sign * (spread * 0.85f + r * 0.12f), -r * (1.06f + perk * 0.08f),
+                        mouthPaint
                     )
                 }
             }
-            earPath.close()
-            canvas.drawPath(earPath, earPaint)
         }
     }
 
@@ -208,18 +245,18 @@ class PetCanvasRenderer {
         eyePaint.color = theme.eyeArgb
         val eyeY = -r * 0.10f + motion.lookY * r * 0.10f
         val eyeSpacing = r * 0.34f
-        val eyeR = r * (if (expr == PetExpression.LISTENING_ATTENTIVE || expr == PetExpression.POKE_SURPRISED) 0.165f else 0.145f)
+        val eyeR = r * (if (expr == PetExpression.LISTENING_ATTENTIVE || expr == PetExpression.POKE_SURPRISED) 0.18f else 0.158f)
         val gazeX = motion.lookX * r * 0.08f
 
         if (expr == PetExpression.CELEBRATING || expr == PetExpression.POKE_HAPPY || expr == PetExpression.DOUBLE_TAP_PLAYFUL) {
             // Happy ^ ^ arcs
             mouthPaint.color = theme.eyeArgb
-            mouthPaint.strokeWidth = (r * 0.11f).coerceAtLeast(1.2f)
+            mouthPaint.strokeWidth = (r * 0.115f).coerceAtLeast(1.3f)
             for (sign in intArrayOf(-1, 1)) {
                 val ex = sign * eyeSpacing
                 mouthPath.reset()
                 mouthPath.moveTo(ex - eyeR, eyeY + eyeR * 0.25f)
-                mouthPath.quadTo(ex, eyeY - eyeR * 0.85f, ex + eyeR, eyeY + eyeR * 0.25f)
+                mouthPath.quadTo(ex, eyeY - eyeR * 0.92f, ex + eyeR, eyeY + eyeR * 0.25f)
                 canvas.drawPath(mouthPath, mouthPaint)
             }
             return
@@ -233,19 +270,27 @@ class PetCanvasRenderer {
                 val ex = sign * eyeSpacing
                 mouthPath.reset()
                 mouthPath.moveTo(ex - eyeR, eyeY)
-                mouthPath.quadTo(ex, eyeY + eyeR * 0.45f, ex + eyeR, eyeY)
+                mouthPath.quadTo(ex, eyeY + eyeR * 0.48f, ex + eyeR, eyeY)
                 canvas.drawPath(mouthPath, mouthPaint)
             }
             return
         }
 
         val scaleY = (1f - motion.blinkAmount * 0.75f).coerceIn(0.22f, 1f)
+        eyeRingPaint.color = Color.argb(120, Color.red(theme.accentArgb), Color.green(theme.accentArgb), Color.blue(theme.accentArgb))
+        eyeRingPaint.strokeWidth = (r * 0.045f).coerceAtLeast(0.6f)
         for (sign in intArrayOf(-1, 1)) {
             val ex = sign * eyeSpacing + gazeX
             tempRect.set(ex - eyeR, eyeY - eyeR * scaleY, ex + eyeR, eyeY + eyeR * scaleY)
             canvas.drawOval(tempRect, eyePaint)
-            if (scaleY > 0.45f && r >= 6f) {
-                canvas.drawCircle(ex - eyeR * 0.32f, eyeY - eyeR * 0.32f * scaleY, eyeR * 0.32f, catchlightPaint)
+            if (r >= 10f) {
+                canvas.drawOval(tempRect, eyeRingPaint)
+            }
+            if (scaleY > 0.45f && r >= 5f) {
+                canvas.drawCircle(ex - eyeR * 0.30f, eyeY - eyeR * 0.32f * scaleY, eyeR * 0.34f, catchlightPaint)
+                if (r >= 10f) {
+                    canvas.drawCircle(ex + eyeR * 0.34f, eyeY + eyeR * 0.28f * scaleY, eyeR * 0.15f, catchlightPaint)
+                }
             }
         }
 
@@ -273,8 +318,12 @@ class PetCanvasRenderer {
 
         if (motion.mouthOpen > 0.08f) {
             val openH = r * (0.08f + motion.mouthOpen * 0.16f)
-            tempRect.set(-mw * 0.85f, my - openH * 0.4f, mw * 0.85f, my + openH)
+            tempRect.set(-mw * 0.88f, my - openH * 0.4f, mw * 0.88f, my + openH)
             canvas.drawOval(tempRect, mouthFillPaint)
+            if (motion.mouthOpen > 0.35f && r >= 10f) {
+                tempRect.set(-mw * 0.46f, my + openH * 0.15f, mw * 0.46f, my + openH * 0.88f)
+                canvas.drawOval(tempRect, tonguePaint)
+            }
             return
         }
 
@@ -293,7 +342,7 @@ class PetCanvasRenderer {
             }
             else -> {
                 mouthPath.moveTo(-mw, my)
-                mouthPath.quadTo(0f, my + r * 0.14f, mw, my)
+                mouthPath.quadTo(0f, my + r * 0.15f, mw, my)
                 canvas.drawPath(mouthPath, mouthPaint)
             }
         }
