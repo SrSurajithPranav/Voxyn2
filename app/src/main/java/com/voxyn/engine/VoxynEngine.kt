@@ -15,6 +15,7 @@ import com.voxyn.intent.IntentRouter
 import com.voxyn.memory.MemoryRepository
 import com.voxyn.mode.ModeEngine
 import com.voxyn.overlay.OverlayService
+import com.voxyn.overlay.IslandApprovalRequest
 import com.voxyn.overlay.IslandState
 import com.voxyn.overlay.IslandSurfaceStore
 import com.voxyn.overlay.islandStateFromPipeline
@@ -88,6 +89,7 @@ class VoxynEngine(
     private var activeJob    : Job? = null
     private var pendingInput : String? = null
     private var pendingIntent : IntentResult? = null
+    private var pendingConfirmationExpiresAtMs : Long = 0L
     private var pendingClarification : ContactClarificationState? = null
     private var pendingDraft : MessageDraftState? = null
     private var pendingClockIntent : IntentResult? = null
@@ -120,15 +122,41 @@ class VoxynEngine(
         activeJob?.cancel()
         pendingInput = null
         pendingIntent = null
+        pendingConfirmationExpiresAtMs = 0L
         pendingClarification = null
         pendingDraft = null
         pendingClockIntent = null
+        islandSurfaceStore?.setPendingApproval(null, gen)
         emit(PipelineEvent.EngineInterrupted(reason))
         tts.speak("Cancelled.")
         setOverlay("IDLE")
     }
 
     fun resumePending() { pendingInput?.let { process(it) } }
+
+    @Synchronized
+    fun resolvePendingApproval(approved: Boolean) {
+        if (pendingIntent == null) {
+            islandSurfaceStore?.setPendingApproval(null, pipelineGen)
+            return
+        }
+        if (pendingConfirmationExpiresAtMs > 0L && System.currentTimeMillis() > pendingConfirmationExpiresAtMs) {
+            expirePendingConfirmation()
+            return
+        }
+        val gen = ++pipelineGen
+        islandSurfaceStore?.beginPipeline(gen)
+        islandSurfaceStore?.setPendingApproval(null, gen)
+        activeJob?.cancel()
+        processing = true
+        activeJob = scope.launch(PipelineGenerationElement(gen)) {
+            try {
+                if (approved) runConfirmedIntent() else cancelPendingConfirmation()
+            } finally {
+                if (gen == pipelineGen) processing = false
+            }
+        }
+    }
 
     // ─── Pipeline ─────────────────────────────────────────────────────
 
@@ -145,9 +173,13 @@ class VoxynEngine(
 
         // ─── Pending conversational flows (confirmation / clarification / draft) ─
         if (pendingIntent != null) {
-            when {
-                isYesVariant(perceived) -> { runConfirmedIntent(); return }
-                isNoVariant(perceived) -> { cancelPendingConfirmation(); return }
+            if (pendingConfirmationExpiresAtMs > 0L && System.currentTimeMillis() > pendingConfirmationExpiresAtMs) {
+                expirePendingConfirmation()
+            } else {
+                when {
+                    isYesVariant(perceived) -> { runConfirmedIntent(); return }
+                    isNoVariant(perceived) -> { cancelPendingConfirmation(); return }
+                }
             }
         }
         if (pendingClockIntent != null) {
@@ -264,7 +296,16 @@ class VoxynEngine(
             is DecisionState.AwaitingConfirmation -> {
                 pendingInput = perceived
                 pendingIntent = intent
+                val createdAt = System.currentTimeMillis()
+                pendingConfirmationExpiresAtMs = createdAt + IslandApprovalRequest.DEFAULT_TIMEOUT_MS
                 val promptText = "Confirm ${friendlyAction(intent.action)}?"
+                val approvalReq = IslandApprovalRequest(
+                    id = "confirm_${intent.action}_$createdAt",
+                    title = promptText,
+                    detail = confirmApprovalDetail(intent),
+                    createdAtMs = createdAt
+                )
+                islandSurfaceStore?.setPendingApproval(approvalReq, pipelineGenerationContext.get())
                 setOverlay("CONFIRMATION", promptText)
                 tts.speak("Just to confirm — should I ${confirmActionPhrase(intent)}? Say yes.")
                 emit(PipelineEvent.ConfirmationRequired(decision.intent))
@@ -333,20 +374,19 @@ class VoxynEngine(
                 VerificationOutcome.PartialSuccess -> "Partially verified"
                 VerificationOutcome.Failure -> "Failed verification"
                 VerificationOutcome.NeedsRollback -> "Rollback required"
-                VerificationOutcome.Unverified -> "Outcome unverified"
+                VerificationOutcome.Unverified -> "Handed off"
             },
             pipelineGenerationContext.get()
         )
 
-        val isSuccess = outcome is VerificationOutcome.Success
-        setOverlay(if (isSuccess) "SUCCESS" else "ERROR", if (isSuccess) "Completed" else "Failed")
+        val isSuccess = outcome is VerificationOutcome.Success || outcome is VerificationOutcome.Unverified
+        setOverlay(if (isSuccess) "SUCCESS" else "ERROR", if (outcome == VerificationOutcome.Success) "Completed" else if (outcome == VerificationOutcome.Unverified) "Opened" else "Failed")
 
-        // A generated acknowledgement must not override a failed or unverified
-        // post-condition. Only use it after the capability reports success.
-        val speech = if (outcome == VerificationOutcome.Success) {
-            claudeSpeak ?: friendlySuccess(intent.action, intent.params, outcome)
-        } else {
-            friendlySuccess(intent.action, intent.params, outcome)
+        val stepOutput = executed.steps.lastOrNull()?.result?.takeIf { it.isNotBlank() }
+        val speech = when {
+            intent.action in RESULT_SPEECH_ACTIONS && stepOutput != null -> stepOutput
+            outcome == VerificationOutcome.Success -> claudeSpeak ?: friendlySuccess(intent.action, intent.params, outcome)
+            else -> friendlySuccess(intent.action, intent.params, outcome)
         }
         val appSwitchingAction = intent.action in APP_SWITCHING_ACTIONS
         if (appSwitchingAction) {
@@ -361,6 +401,7 @@ class VoxynEngine(
         phase(PipelinePhase.LEARN) { learn(intent, outcome) }
         pendingInput = null
         pendingIntent = null
+        pendingConfirmationExpiresAtMs = 0L
         emit(PipelineEvent.PipelineComplete)
         VoxynLogger.i("✓ Pipeline complete", "ENGINE")
 
@@ -373,20 +414,38 @@ class VoxynEngine(
         val intent = pendingIntent ?: return
         pendingIntent = null
         pendingInput = null
-        VoxynLogger.i("Confirmed: ${intent.action} — executing", "ENGINE")
+        pendingConfirmationExpiresAtMs = 0L
+        islandSurfaceStore?.setPendingApproval(null, pipelineGenerationContext.get())
+        val confirmedParams = intent.params.toMutableMap().apply { put("confirmed", "true") }
+        val confirmedIntent = intent.copy(params = confirmedParams)
+        VoxynLogger.i("Confirmed: ${confirmedIntent.action} — executing", "ENGINE")
         acknowledge()
-        executeIntent(intent, null)
+        executeIntent(confirmedIntent, null)
     }
 
     private fun cancelPendingConfirmation() {
         pendingIntent = null
         pendingInput = null
+        pendingConfirmationExpiresAtMs = 0L
+        islandSurfaceStore?.setPendingApproval(null, pipelineGenerationContext.get())
         val speech = "Okay, cancelled."
         tts.speak(speech)
         conversationSession.updateLastTurn("CANCELLED", speech)
         setOverlay("IDLE")
         emit(PipelineEvent.PipelineComplete)
         VoxynLogger.i("✓ Confirmation cancelled", "ENGINE")
+    }
+
+    private fun expirePendingConfirmation() {
+        pendingIntent = null
+        pendingInput = null
+        pendingConfirmationExpiresAtMs = 0L
+        islandSurfaceStore?.setPendingApproval(null, pipelineGen)
+        val speech = "That confirmation timed out, Sir."
+        tts.speak(speech)
+        conversationSession.updateLastTurn("EXPIRED", speech)
+        setOverlay("IDLE")
+        emit(PipelineEvent.PipelineComplete)
     }
 
     // ─── Contact resolution & message drafts ───────────────────────────
@@ -470,12 +529,18 @@ class VoxynEngine(
         }
         if (matched != null) {
             pendingClarification = null
+            if (!state.askedFor.equals(matched.first, ignoreCase = true) && state.askedFor.length in 2..32) {
+                memory.saveContactAlias(state.askedFor, matched.first)
+            }
             continuePipeline(buildResolvedIntent(state.intent, matched.first, matched.second), null, perceived)
             return
         }
         when (val res = contactResolver.resolve(perceived)) {
             is ContactResolution.Unique -> {
                 pendingClarification = null
+                if (!state.askedFor.equals(res.displayName, ignoreCase = true) && state.askedFor.length in 2..32) {
+                    memory.saveContactAlias(state.askedFor, res.displayName)
+                }
                 continuePipeline(buildResolvedIntent(state.intent, res.displayName, res.phoneNumber), null, perceived)
             }
             is ContactResolution.Ambiguous -> {
@@ -1153,7 +1218,38 @@ class VoxynEngine(
 
     private fun friendlySuccess(action: String, params: Map<String, String>, outcome: VerificationOutcome): String {
         when (outcome) {
-            VerificationOutcome.Unverified -> return "I requested that action, but couldn't verify the result, Sir."
+            VerificationOutcome.Unverified -> {
+                val recipient = params["recipient"] ?: params["contact"]
+                return when (action) {
+                    "WIFI_ON", "WIFI_OFF", "OPEN_WIFI_SETTINGS" -> "Opened Wi-Fi settings, Sir."
+                    "BLUETOOTH_ON", "BLUETOOTH_OFF", "OPEN_BLUETOOTH_SETTINGS" -> "Opened Bluetooth settings, Sir."
+                    "LOCATION_ON", "LOCATION_OFF" -> "Opened location settings, Sir."
+                    "MOBILE_DATA_ON", "MOBILE_DATA_OFF" -> "Opened mobile data settings, Sir."
+                    "HOTSPOT_ON", "HOTSPOT_OFF" -> "Opened hotspot settings, Sir."
+                    "AIRPLANE_ON", "AIRPLANE_OFF" -> "Opened airplane mode settings, Sir."
+                    "BATTERY_SAVER_ON" -> "Opened battery saver settings, Sir."
+                    "OPEN_SETTINGS" -> "Opened settings, Sir."
+                    "SET_ALARM" -> "Alarm request sent to your clock app, Sir."
+                    "SET_TIMER" -> "Timer request sent to your clock app, Sir."
+                    "DISMISS_ALARM", "SNOOZE_ALARM", "SHOW_ALARMS" -> "Handled alarm request in your clock app, Sir."
+                    "DISMISS_TIMER", "SHOW_TIMERS" -> "Handled timer request in your clock app, Sir."
+                    "OPEN_CAMERA", "TAKE_PHOTO" -> "Camera opened and ready, Sir."
+                    "RECORD_VIDEO" -> "Camera opened for video recording, Sir."
+                    "SEND_WHATSAPP_MESSAGE" -> "Opened WhatsApp chat for ${recipient ?: "your contact"}. Tap send when ready, Sir."
+                    "SEND_MESSAGE" -> if (com.voxyn.BuildConfig.DIRECT_SMS_ALLOWED && params["confirmed"] == "true") {
+                        "Sent SMS request for ${recipient ?: "your contact"}, Sir."
+                    } else {
+                        "Opened SMS draft for ${recipient ?: "your contact"}, Sir."
+                    }
+                    "CALL_CONTACT" -> "Dialing ${recipient ?: "your contact"}, Sir."
+                    "NAVIGATE" -> "Opened Maps navigation to ${params["destination"] ?: "your destination"}, Sir."
+                    "MAPS_DISTANCE" -> "Opened Maps distance for ${params["destination"] ?: "your destination"}, Sir."
+                    "PLAN_MULTI_STOP" -> "Opened your multi-stop route in Maps, Sir."
+                    "GOOGLE_SEARCH" -> "Opened Google search for ${params["query"] ?: "that"}, Sir."
+                    "BOOK_MOVIE" -> "Opened movie booking, Sir."
+                    else -> "I requested that action, but couldn't verify the result, Sir."
+                }
+            }
             VerificationOutcome.PartialSuccess -> return "That action may be partly complete, Sir."
             VerificationOutcome.Failure -> return "That action did not pass verification, Sir."
             VerificationOutcome.NeedsRollback -> return "That action needs to be undone. Please check the device, Sir."
@@ -1229,11 +1325,39 @@ class VoxynEngine(
 
     private fun confirmActionPhrase(intent: IntentResult): String {
         val recipient = intent.params["recipient"] ?: intent.params["contact"]
+        val bodySnippet = intent.params["message"]?.trim()?.take(80)
         return when (intent.action) {
             "CALL_CONTACT" -> "call ${recipient ?: "that contact"}"
-            "SEND_MESSAGE" -> "message ${recipient ?: "them"}"
-            "SEND_WHATSAPP_MESSAGE" -> "message ${recipient ?: "them"} on WhatsApp"
+            "SEND_MESSAGE" -> if (!bodySnippet.isNullOrBlank()) {
+                "send an SMS to ${recipient ?: "them"} saying $bodySnippet"
+            } else {
+                "message ${recipient ?: "them"}"
+            }
+            "SEND_WHATSAPP_MESSAGE" -> if (!bodySnippet.isNullOrBlank()) {
+                "open WhatsApp to ${recipient ?: "them"} with $bodySnippet"
+            } else {
+                "message ${recipient ?: "them"} on WhatsApp"
+            }
             else -> friendlyAction(intent.action)
+        }
+    }
+
+    private fun confirmApprovalDetail(intent: IntentResult): String {
+        val recipient = intent.params["recipient"] ?: intent.params["contact"]
+        val phone = intent.params["phone"]
+        val message = intent.params["message"]?.trim()?.take(140)
+        return when (intent.action) {
+            "CALL_CONTACT" -> listOfNotNull(
+                recipient?.let { "To: $it" },
+                phone?.let { "Number: $it" }
+            ).joinToString(" • ").ifBlank { "Confirm phone call" }
+            "SEND_MESSAGE", "SEND_WHATSAPP_MESSAGE" -> buildString {
+                val ch = if (intent.action == "SEND_WHATSAPP_MESSAGE") "WhatsApp" else "SMS"
+                append("$ch to ${recipient ?: "contact"}")
+                if (!phone.isNullOrBlank()) append(" ($phone)")
+                if (!message.isNullOrBlank()) append("\n\"$message\"")
+            }
+            else -> "Confirm ${friendlyAction(intent.action)}"
         }
     }
 
@@ -1259,6 +1383,9 @@ class VoxynEngine(
             "DELETE_FILE", "FACTORY_RESET"
         )
         private val CONTACT_INTENTS = setOf("CALL_CONTACT", "SEND_MESSAGE", "SEND_WHATSAPP_MESSAGE")
+        private val RESULT_SPEECH_ACTIONS = setOf(
+            "BATTERY_STATUS", "CONTACT_LOOKUP", "MAPS_DISTANCE", "PLAN_MULTI_STOP", "PILOT_GOAL"
+        )
         private val APP_SWITCHING_ACTIONS = setOf(
             "OPEN_APP", "NAVIGATE", "GOOGLE_SEARCH", "MAPS_DISTANCE",
             "PLAN_MULTI_STOP", "BOOK_MOVIE", "CALL_CONTACT",

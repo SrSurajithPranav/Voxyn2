@@ -72,8 +72,41 @@ class AppCapability(
     }
 
     override suspend fun verify(step: ActionStep, executionResult: String): VerificationOutcome {
-        return if (executionResult.startsWith("Opened", ignoreCase = true) || executionResult.startsWith("Closed", ignoreCase = true)) {
-            VerificationOutcome.Success
+        val a11y = VoxynAccessibilityService.instance
+        if (step.actionType == "OPEN_APP") {
+            if (!executionResult.startsWith("Opened", ignoreCase = true)) {
+                return VerificationOutcome.Failure
+            }
+            if (a11y != null) {
+                val targetPkg = appLaunchResolver.resolvePackage(step.params["app_name"].orEmpty())
+                if (!targetPkg.isNullOrBlank()) {
+                    var matched = false
+                    repeat(5) {
+                        val fg = a11y.rootInActiveWindow?.packageName?.toString()
+                        if (fg == targetPkg) {
+                            matched = true
+                            return@repeat
+                        }
+                        kotlinx.coroutines.delay(50L)
+                    }
+                    if (matched) return VerificationOutcome.Success
+                    val latestFg = a11y.rootInActiveWindow?.packageName?.toString()
+                    if (!latestFg.isNullOrBlank() && latestFg != targetPkg && latestFg != context.packageName) {
+                        return VerificationOutcome.PartialSuccess
+                    }
+                }
+            }
+            return VerificationOutcome.Success
+        }
+        return if (executionResult.startsWith("Closed", ignoreCase = true)) {
+            if (a11y != null) {
+                val targetPkg = appLaunchResolver.resolvePackage(step.params["app_name"].orEmpty())
+                val fg = a11y.rootInActiveWindow?.packageName?.toString()
+                if (!targetPkg.isNullOrBlank() && fg == targetPkg) VerificationOutcome.PartialSuccess
+                else VerificationOutcome.Success
+            } else {
+                VerificationOutcome.Success
+            }
         } else {
             VerificationOutcome.Failure
         }

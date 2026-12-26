@@ -99,6 +99,25 @@ class IslandSurfaceStoreTest {
         }
     }
 
+    @Test
+    fun pendingApprovalSetsConfirmationAndClearsOnResolution() = runBlocking {
+        val fixture = fixture()
+        try {
+            val store = fixture.store
+            val req = IslandApprovalRequest("req_1", "Confirm SMS", "To Amma: Hi")
+            assertTrue(store.setPendingApproval(req))
+            assertEquals(IslandState.CONFIRMATION, store.state.value.voiceState)
+            assertEquals(req, store.state.value.pendingApproval)
+
+            store.setPendingApproval(null)
+            store.setVoiceState(IslandState.IDLE)
+            assertEquals(null, store.state.value.pendingApproval)
+            assertEquals(IslandState.IDLE, store.state.value.voiceState)
+        } finally {
+            fixture.close()
+        }
+    }
+
     private fun fixture(): Fixture {
         val directory = Files.createTempDirectory("voxyn-island-test").toFile()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)

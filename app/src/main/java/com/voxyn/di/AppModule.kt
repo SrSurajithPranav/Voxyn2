@@ -64,6 +64,7 @@ import com.voxyn.web.WikipediaSearchProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import org.koin.android.ext.koin.androidContext
 import org.koin.androidx.viewmodel.dsl.viewModel
 import org.koin.dsl.module
@@ -107,7 +108,16 @@ val appModule = module {
 
     // ─── Communication & Messaging ─────────────────────────────────────────────
     single<ContactStore> { AndroidContactStore(androidContext().contentResolver) }
-    single { ContactResolver(get()) }
+    single {
+        val repo = get<MemoryRepository>()
+        get<CoroutineScope>().launch(Dispatchers.IO) {
+            repo.getContactAliases()
+        }
+        ContactResolver(
+            store = get(),
+            aliasProvider = { repo.cachedContactAliases() }
+        )
+    }
     single { CommunicationPolicy(androidContext()) }
     single { MessageComposer(androidContext(), get()) }
 
@@ -187,7 +197,7 @@ val appModule = module {
     single { CommunicationCapability(androidContext(), get(), get()) }
     single { MediaCapability(androidContext()) }
     single { ClockCapability(androidContext()) }
-    single { NavigationCapability(androidContext()) }
+    single { NavigationCapability(androidContext(), get()) }
     single { AccessibilityCapability(androidContext()) }
     single { ModeCapability(get()) }
     single { CameraCapability(androidContext()) }

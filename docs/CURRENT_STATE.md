@@ -282,6 +282,15 @@ Current implementation does not yet support:
 - Unified HAL AudioEffect ownership (`VoiceInputService` via `onAudioSessionReady`), removed dead `requestAudioFocus`/`releaseAudioFocus` code, and wired real dBFS RMS + clipping telemetry in `VoiceSessionCoordinator`.
 - Added screen-signature transition polling and `MAX_STUCK_STEPS` loop guard in `PilotAgentEngine`, honest intent resolution in `CameraCapability`, and extracted modular `ClockIntentParams` + `CommunicationIntentExtractor`.
 
+### Stabilization Update — December 2026 (Batch 2: Execution Reliability & Unified Confirmations)
+
+- Added real post-condition verification in `SystemCapability` for volume (`AudioManager` before/after levels), mute/unmute, torch (`CameraManager.TorchCallback`), brightness write-back, battery saver (`PowerManager`), location (`LocationManager`), airplane mode (`Settings.Global`), settings screen (`VoxynAccessibilityService`), and global accessibility screenshot/lock actions.
+- Added accessibility foreground package verification to `AppCapability.verify()` with non-a11y fallback compatibility.
+- Replaced `org.json` calls inside `MemoryRepository` with `SimpleJson` (fixing JVM unit-test persistence stubs) and added persistent spoken-name contact aliases (`saveContactAlias`/`cachedContactAliases`) wired into `ContactResolver`.
+- Enabled confirmed direct SMS dispatch in `powerUser` flavor (`BuildConfig.DIRECT_SMS_ALLOWED` + `"confirmed" == "true"` + `SEND_SMS` grant) with automatic compose handoff on `playSafe`.
+- Integrated `DistanceProvider` into `NavigationCapability` for road distance/travel-time estimates in multi-stop and distance routes.
+- Unified Dynamic Island button confirmations (`IslandApprovalRequest`, `IslandExpandedPanel`, `OverlayService`, `VoxynEngine.resolvePendingApproval`) with 30s expiration checks, full recipient+channel+body read-back, and honest OS handoff descriptions for `Unverified` external intents.
+
 ---
 
 # Before Every Commit

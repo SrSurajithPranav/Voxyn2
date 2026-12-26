@@ -228,16 +228,29 @@ internal fun IslandExpandedPanel(
                     IslandState.PROCESSING, IslandState.PLANNING, IslandState.SPEAKING,
                     IslandState.EXECUTING, IslandState.VERIFYING, IslandState.CONFIRMATION
                 )
-                if (state.voiceState == IslandState.CONFIRMATION) {
+                if (state.voiceState == IslandState.CONFIRMATION || state.pendingApproval != null) {
+                    val approval = state.pendingApproval
+                    if (approval != null) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(Color(0x1FF59E0B), RoundedCornerShape(14.dp))
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(approval.title, color = Color(0xFFFCD34D), fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                            Text(approval.detail, color = Color.White, fontSize = 12.sp)
+                        }
+                    }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Button(
-                            onClick = { onShortcut("yes") },
+                            onClick = { onShortcut("__APPROVE__") },
                             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00C853)),
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.weight(1f).defaultMinSize(minHeight = 46.dp)
                         ) { Text("Confirm", color = Color.Black, fontWeight = FontWeight.Bold) }
                         Button(
-                            onClick = { onShortcut("no") },
+                            onClick = { onShortcut("__REJECT__") },
                             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF333742)),
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.weight(1f).defaultMinSize(minHeight = 46.dp)

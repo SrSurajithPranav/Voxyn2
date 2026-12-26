@@ -112,6 +112,14 @@ class CommunicationCapability(
             return PhaseResult.Failure("I couldn't find a contact number for $name")
         }
 
+        if (com.voxyn.BuildConfig.DIRECT_SMS_ALLOWED &&
+            params["confirmed"] == "true" &&
+            message.isNotBlank() &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED
+        ) {
+            return composer.sendSms(phone, message)
+        }
+
         return composer.composeSms(phone, message)
     }
 

@@ -24,6 +24,7 @@ data class IslandSurfaceState(
     val verifiedTranscript: String? = null,
     val recentAction: String? = null,
     val verificationOutcome: String? = null,
+    val pendingApproval: IslandApprovalRequest? = null,
     val transcriptionUnavailable: Boolean = false,
     val batteryPercent: Int? = null,
     val charging: Boolean = false,
@@ -131,7 +132,21 @@ class IslandSurfaceStore(
             current.copy(
                 voiceState = state,
                 label = nextLabel,
-                partialTranscript = if (state == IslandState.LISTENING || state == IslandState.IDLE) "" else current.partialTranscript
+                partialTranscript = if (state == IslandState.LISTENING || state == IslandState.IDLE) "" else current.partialTranscript,
+                pendingApproval = if (state == IslandState.IDLE || state == IslandState.SUCCESS) null else current.pendingApproval
+            )
+        }
+        return true
+    }
+
+    @Synchronized
+    fun setPendingApproval(request: IslandApprovalRequest?, generation: Long? = null): Boolean {
+        if (generation != null && generation < activePipelineGeneration) return false
+        _state.update { current ->
+            current.copy(
+                pendingApproval = request,
+                voiceState = if (request != null) IslandState.CONFIRMATION else current.voiceState,
+                label = request?.title ?: current.label
             )
         }
         return true

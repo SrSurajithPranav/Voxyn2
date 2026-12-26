@@ -3,14 +3,15 @@ package com.voxyn.memory
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.voxyn.utils.SimpleJson
 import com.voxyn.utils.VoxynLogger
 import kotlinx.coroutines.flow.first
-import org.json.JSONArray
-import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "voxyn_memory")
 
@@ -47,23 +48,59 @@ class MemoryRepository(private val context: Context) {
 
     private val notesKey = stringPreferencesKey("memory_notes_json")
     private val preferencesKey = stringPreferencesKey("user_preferences_json")
+    private val contactAliasesKey = stringPreferencesKey("contact_aliases_json")
+    private val autoMemoryEnabledKey = booleanPreferencesKey("memory_auto_extract_enabled")
+
+    private val contactAliasesCache = ConcurrentHashMap<String, String>()
+
+    suspend fun isAutoMemoryEnabled(): Boolean = runCatching {
+        context.dataStore.data.first()[autoMemoryEnabledKey] ?: true
+    }.getOrDefault(true)
+
+    suspend fun setAutoMemoryEnabled(enabled: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[autoMemoryEnabledKey] = enabled
+        }
+        VoxynLogger.i("Auto memory extraction enabled=$enabled", "MEMORY")
+    }
 
     suspend fun saveNote(content: String) {
         val trimmed = content.trim()
         if (trimmed.isBlank()) return
         val current = notesList().toMutableList()
+        if (current.any { it.equals(trimmed, ignoreCase = true) }) return
         current.add(trimmed)
         context.dataStore.edit { prefs ->
-            prefs[notesKey] = JSONArray(current).toString()
+            prefs[notesKey] = SimpleJson.stringify(current)
         }
         VoxynLogger.i("Explicit memory saved: \"$trimmed\"", "MEMORY")
     }
 
     suspend fun notesList(): List<String> = runCatching {
         val raw = context.dataStore.data.first()[notesKey] ?: return emptyList()
-        val arr = JSONArray(raw)
-        buildList { for (i in 0 until arr.length()) add(arr.getString(i)) }
+        val parsed = SimpleJson.parse(raw) as? List<*> ?: return emptyList()
+        parsed.mapNotNull { it?.toString()?.takeIf(String::isNotBlank) }
     }.getOrDefault(emptyList())
+
+    suspend fun deleteNoteAt(index: Int): Boolean {
+        val current = notesList().toMutableList()
+        if (index !in current.indices) return false
+        current.removeAt(index)
+        context.dataStore.edit { prefs ->
+            prefs[notesKey] = SimpleJson.stringify(current)
+        }
+        return true
+    }
+
+    suspend fun forgetAllNotes(): Int {
+        val count = notesList().size
+        if (count == 0) return 0
+        context.dataStore.edit { prefs ->
+            prefs[notesKey] = SimpleJson.stringify(emptyList<String>())
+        }
+        VoxynLogger.i("Cleared all $count explicit memory notes", "MEMORY")
+        return count
+    }
 
     /** Recalls explicit memories matching keywords or topic. */
     suspend fun recallNotes(topic: String): List<String> {
@@ -95,7 +132,7 @@ class MemoryRepository(private val context: Context) {
         val removedCount = current.size - remaining.size
         if (removedCount > 0) {
             context.dataStore.edit { prefs ->
-                prefs[notesKey] = JSONArray(remaining).toString()
+                prefs[notesKey] = SimpleJson.stringify(remaining)
             }
             VoxynLogger.i("Forgot $removedCount memory notes matching '$topic'", "MEMORY")
         }
@@ -109,7 +146,7 @@ class MemoryRepository(private val context: Context) {
         val removed = current.removeLastOrNull()
         if (removed != null) {
             context.dataStore.edit { prefs ->
-                prefs[notesKey] = JSONArray(current).toString()
+                prefs[notesKey] = SimpleJson.stringify(current)
             }
             VoxynLogger.i("Forgot last memory note: '$removed'", "MEMORY")
             return true
@@ -117,14 +154,56 @@ class MemoryRepository(private val context: Context) {
         return false
     }
 
+    // ─── Contact Aliases ("amma" -> "Amma Jio") ───────────────────────────────
+
+    fun cachedContactAliases(): Map<String, String> = contactAliasesCache.toMap()
+
+    suspend fun saveContactAlias(alias: String, contactName: String) {
+        val cleanAlias = alias.trim().lowercase()
+        val cleanTarget = contactName.trim()
+        if (cleanAlias.isBlank() || cleanTarget.isBlank()) return
+        val current = getContactAliases().toMutableMap()
+        current[cleanAlias] = cleanTarget
+        contactAliasesCache[cleanAlias] = cleanTarget
+        context.dataStore.edit { prefs ->
+            prefs[contactAliasesKey] = SimpleJson.stringify(current)
+        }
+        VoxynLogger.i("Saved contact alias: '$cleanAlias' -> '$cleanTarget'", "MEMORY")
+    }
+
+    suspend fun getContactAliases(): Map<String, String> = runCatching {
+        val raw = context.dataStore.data.first()[contactAliasesKey] ?: return emptyMap()
+        val obj = SimpleJson.parse(raw) as? Map<*, *> ?: return emptyMap()
+        val parsed = buildMap {
+            obj.forEach { (k, v) ->
+                val key = k?.toString()?.trim()?.lowercase().orEmpty()
+                val valStr = v?.toString()?.trim().orEmpty()
+                if (key.isNotEmpty() && valStr.isNotEmpty()) put(key, valStr)
+            }
+        }
+        contactAliasesCache.clear()
+        contactAliasesCache.putAll(parsed)
+        parsed
+    }.getOrDefault(emptyMap())
+
+    suspend fun removeContactAlias(alias: String): Boolean {
+        val cleanAlias = alias.trim().lowercase()
+        val current = getContactAliases().toMutableMap()
+        if (current.remove(cleanAlias) == null) return false
+        contactAliasesCache.remove(cleanAlias)
+        context.dataStore.edit { prefs ->
+            prefs[contactAliasesKey] = SimpleJson.stringify(current)
+        }
+        return true
+    }
+
     // ─── User Preferences Memory ─────────────────────────────────────────────
 
     suspend fun setPreference(key: String, value: String) {
         val current = getAllPreferences().toMutableMap()
         current[key.trim().lowercase()] = value.trim()
-        val obj = JSONObject(current as Map<*, *>)
         context.dataStore.edit { prefs ->
-            prefs[preferencesKey] = obj.toString()
+            prefs[preferencesKey] = SimpleJson.stringify(current)
         }
         VoxynLogger.i("Preference set: $key -> $value", "MEMORY")
     }
@@ -136,12 +215,11 @@ class MemoryRepository(private val context: Context) {
 
     suspend fun getAllPreferences(): Map<String, String> = runCatching {
         val raw = context.dataStore.data.first()[preferencesKey] ?: return emptyMap()
-        val obj = JSONObject(raw)
+        val obj = SimpleJson.parse(raw) as? Map<*, *> ?: return emptyMap()
         buildMap {
-            val keys = obj.keys()
-            while (keys.hasNext()) {
-                val k = keys.next()
-                put(k, obj.getString(k))
+            obj.forEach { (k, v) ->
+                val key = k?.toString().orEmpty()
+                if (key.isNotEmpty() && v != null) put(key, v.toString())
             }
         }
     }.getOrDefault(emptyMap())

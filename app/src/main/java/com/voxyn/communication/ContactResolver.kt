@@ -80,7 +80,8 @@ sealed class ContactResolution {
  */
 class ContactResolver(
     private val store: ContactStore,
-    private val aliases: Map<String, String> = emptyMap()
+    private val aliases: Map<String, String> = emptyMap(),
+    private val aliasProvider: (() -> Map<String, String>)? = null
 ) {
 
     companion object {
@@ -164,6 +165,7 @@ class ContactResolver(
     private fun buildCandidateTerms(rawQuery: String): List<String> {
         val norm = rawQuery.trim().lowercase()
         val ordered = linkedSetOf(norm)
+        aliasProvider?.invoke()?.get(norm)?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }?.let { ordered.add(it) }
         aliases[norm]?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }?.let { ordered.add(it) }
         for (group in FAMILY_SYNONYM_GROUPS) {
             if (norm in group) {

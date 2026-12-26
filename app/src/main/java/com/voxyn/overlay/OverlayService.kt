@@ -179,8 +179,14 @@ class OverlayService : Service() {
                 petPreferencesRepository,
                 petSoundManager
             ) { command ->
-                if (!engine.isProcessing()) engine.process(command)
-                else VoxynLogger.w("Island shortcut ignored while the voice pipeline is busy", "OVERLAY")
+                when (command) {
+                    "__APPROVE__" -> engine.resolvePendingApproval(approved = true)
+                    "__REJECT__" -> engine.resolvePendingApproval(approved = false)
+                    else -> {
+                        if (!engine.isProcessing()) engine.process(command)
+                        else VoxynLogger.w("Island shortcut ignored while the voice pipeline is busy", "OVERLAY")
+                    }
+                }
             }
             dynamicIsland = island
 
