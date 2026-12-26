@@ -47,6 +47,7 @@ class PilotAgentEngine(
 
         cancelled = false
         val history = mutableListOf<String>()
+        var consecutiveUnchanged = 0
         VoxynLogger.i("Pilot started goal=\"$cleanGoal\" using ${planner.name}", TAG)
 
         for (stepIndex in 1..MAX_STEPS) {
@@ -64,6 +65,7 @@ class PilotAgentEngine(
                 )
             }
 
+            val beforeSignature = computeScreenSignature(pkg, snapshot)
             val prompt = buildPlannerPrompt(cleanGoal, history, snapshot)
             val response = runCatching { planner.answer(prompt, "") }.getOrNull()
                 ?: return PhaseResult.Failure("Pilot could not reach an AI planner. Check your network or AI Keys.")
@@ -82,14 +84,20 @@ class PilotAgentEngine(
                 is PilotActionParser.ParsedStep.OpenApp -> {
                     val launch = appLaunchResolver.launch(parsed.appName)
                     val ok = launch is PhaseResult.Success
-                    history.add("step $stepIndex: open_app(${parsed.appName}) -> ${if (ok) "ok" else "failed"}")
-                    delay(900L)
+                    val transitioned = if (ok) awaitScreenTransition(service, beforeSignature, 1_100L) else false
+                    history.add(
+                        "step $stepIndex: open_app(${parsed.appName}) -> ${if (ok) "ok" else "failed"} (${if (transitioned) "screen_changed" else "screen_unchanged"})"
+                    )
+                    consecutiveUnchanged = if (transitioned) 0 else consecutiveUnchanged + 1
                 }
 
                 is PilotActionParser.ParsedStep.OpenMapsRoute -> {
-                    openMapsRoute(parsed.stops)
-                    history.add("step $stepIndex: open_maps_route(${parsed.stops}) -> ok")
-                    delay(1_200L)
+                    val opened = openMapsRoute(parsed.stops)
+                    val transitioned = if (opened) awaitScreenTransition(service, beforeSignature, 1_300L) else false
+                    history.add(
+                        "step $stepIndex: open_maps_route(${parsed.stops}) -> ${if (opened) "ok" else "failed"} (${if (transitioned) "screen_changed" else "screen_unchanged"})"
+                    )
+                    consecutiveUnchanged = if (transitioned) 0 else consecutiveUnchanged + 1
                 }
 
                 is PilotActionParser.ParsedStep.Action -> {
@@ -112,34 +120,46 @@ class PilotAgentEngine(
                                 }
                                 is PilotAction.TapText -> {
                                     val ok = service.performClickByText(act.label)
-                                    history.add("step $stepIndex: tap(${act.label}) -> ${if (ok) "ok" else "not_found"}")
-                                    delay(700L)
+                                    val transitioned = if (ok) awaitScreenTransition(service, beforeSignature, 900L) else false
+                                    history.add(
+                                        "step $stepIndex: tap(${act.label}) -> ${if (ok) "ok" else "not_found"} (${if (transitioned) "screen_changed" else "screen_unchanged"})"
+                                    )
+                                    consecutiveUnchanged = if (ok && transitioned) 0 else consecutiveUnchanged + 1
                                 }
                                 is PilotAction.TypeText -> {
                                     val ok = service.performInputText(act.text)
-                                    history.add("step $stepIndex: type(${act.text.take(30)}) -> ${if (ok) "ok" else "no_input"}")
-                                    delay(450L)
+                                    val transitioned = if (ok) awaitScreenTransition(service, beforeSignature, 650L) else false
+                                    history.add(
+                                        "step $stepIndex: type(${act.text.take(30)}) -> ${if (ok) "ok" else "no_input"} (${if (transitioned) "screen_changed" else "screen_unchanged"})"
+                                    )
+                                    consecutiveUnchanged = if (ok && transitioned) 0 else consecutiveUnchanged + 1
                                 }
                                 is PilotAction.Scroll -> {
                                     val ok = if (act.forward) service.performScrollDown() else service.performScrollUp()
-                                    history.add("step $stepIndex: scroll(${if (act.forward) "down" else "up"}) -> ${if (ok) "ok" else "failed"}")
-                                    delay(550L)
+                                    val transitioned = if (ok) awaitScreenTransition(service, beforeSignature, 700L) else false
+                                    history.add(
+                                        "step $stepIndex: scroll(${if (act.forward) "down" else "up"}) -> ${if (ok) "ok" else "failed"} (${if (transitioned) "screen_changed" else "screen_unchanged"})"
+                                    )
+                                    consecutiveUnchanged = if (ok && transitioned) 0 else consecutiveUnchanged + 1
                                 }
                                 PilotAction.GoBack -> {
                                     service.performGoBack()
-                                    history.add("step $stepIndex: back -> ok")
-                                    delay(500L)
+                                    val transitioned = awaitScreenTransition(service, beforeSignature, 750L)
+                                    history.add("step $stepIndex: back -> ok (${if (transitioned) "screen_changed" else "screen_unchanged"})")
+                                    consecutiveUnchanged = if (transitioned) 0 else consecutiveUnchanged + 1
                                 }
                                 PilotAction.GoHome -> {
                                     service.performGoHome()
-                                    history.add("step $stepIndex: home -> ok")
-                                    delay(500L)
+                                    val transitioned = awaitScreenTransition(service, beforeSignature, 750L)
+                                    history.add("step $stepIndex: home -> ok (${if (transitioned) "screen_changed" else "screen_unchanged"})")
+                                    consecutiveUnchanged = if (transitioned) 0 else consecutiveUnchanged + 1
                                 }
                                 is PilotAction.WaitMs -> {
                                     delay(act.millis)
                                     history.add("step $stepIndex: wait(${act.millis}ms)")
                                 }
                                 is PilotAction.RequestApproval -> {
+                                    OverlayService.instance?.setState("CONFIRMATION", act.summary)
                                     return PhaseResult.Success("Paused for your approval: ${act.summary}")
                                 }
                             }
@@ -147,16 +167,41 @@ class PilotAgentEngine(
                     }
                 }
             }
+
+            if (consecutiveUnchanged >= MAX_STUCK_STEPS) {
+                VoxynLogger.w("Pilot stopping early after $consecutiveUnchanged unchanged screen actions", TAG)
+                return PhaseResult.Failure(
+                    "Pilot couldn't make further progress on the current screen after $stepIndex steps."
+                )
+            }
         }
 
         return PhaseResult.Success("Pilot completed $MAX_STEPS steps. Check your screen to confirm the final state.")
     }
 
-    private fun openMapsRoute(stopsRaw: String) {
+    private suspend fun awaitScreenTransition(
+        service: VoxynAccessibilityService,
+        beforeSignature: String,
+        timeoutMs: Long
+    ): Boolean {
+        val stepDelay = 150L
+        var elapsed = 0L
+        while (elapsed < timeoutMs && !cancelled) {
+            delay(stepDelay)
+            elapsed += stepDelay
+            val (pkg, snap) = service.captureScreenSnapshot()
+            if (isScreenChanged(beforeSignature, computeScreenSignature(pkg, snap))) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun openMapsRoute(stopsRaw: String): Boolean {
         val stops = stopsRaw.split(Regex("\\s*(?:,|\\||\\band\\b|\\bthen\\b)\\s*", RegexOption.IGNORE_CASE))
             .map { it.trim() }
             .filter { it.isNotEmpty() }
-        if (stops.isEmpty()) return
+        if (stops.isEmpty()) return false
 
         val uri = if (stops.size >= 2) {
             val destination = stops.last()
@@ -165,9 +210,10 @@ class PilotAgentEngine(
         } else {
             Uri.parse("https://www.google.com/maps/dir/?api=1&destination=${Uri.encode(stops.first())}")
         }
-        runCatching {
+        return runCatching {
             context.startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        }
+            true
+        }.getOrDefault(false)
     }
 
     private fun buildPlannerPrompt(goal: String, history: List<String>, snapshot: String): String {
@@ -197,5 +243,18 @@ Respond with STRICT JSON ONLY for the SINGLE next step. Valid actions:
     companion object {
         private const val TAG = "PILOT"
         const val MAX_STEPS = 12
+        const val MAX_STUCK_STEPS = 4
+
+        internal fun computeScreenSignature(pkg: String?, snapshot: String): String {
+            val normalizedLines = snapshot.lineSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .take(35)
+                .joinToString("\n")
+            return "${pkg.orEmpty()}::${normalizedLines.hashCode()}:${normalizedLines.length}"
+        }
+
+        internal fun isScreenChanged(beforeSignature: String, afterSignature: String): Boolean =
+            beforeSignature != afterSignature
     }
 }

@@ -19,8 +19,20 @@ class SpeechNormalizer(private val appNameResolver: AppNameResolver) {
         val patterns: List<Regex>
     )
 
+    data class ScopedRewriteRule(
+        val pattern: Regex,
+        val replacement: String
+    )
+
+    data class NormalizationResult(
+        val rawCleaned: String,
+        val canonical: String,
+        val alternatives: List<String> = emptyList()
+    )
+
     companion object {
-        private val PHONETIC_RULES = listOf(
+        // Phonetic/ASR errors that have no ordinary unrelated English meaning in voice commands.
+        private val UNAMBIGUOUS_PHONETIC_RULES = listOf(
             PhoneticRule(
                 canonical = "chatgpt",
                 patterns = listOf(
@@ -32,14 +44,14 @@ class SpeechNormalizer(private val appNameResolver: AppNameResolver) {
             PhoneticRule(
                 canonical = "youtube",
                 patterns = listOf(
-                    Regex("\\b(?:your\\s*job|you\\s*do|you\\s*tube|u\\s*tube|you\\s*toob|yeetube|ur\\s*job|your\\s*do|youdou|youto|yodo|your\\s*due|your\\s*dew)\\b"),
+                    Regex("\\b(?:you\\s*tube|u\\s*tube|you\\s*toob|yeetube|youdou|youto|yodo)\\b"),
                     Regex("\\byoutube\\b")
                 )
             ),
             PhoneticRule(
                 canonical = "whatsapp",
                 patterns = listOf(
-                    Regex("\\b(?:whats\\s*app|what\\s*sap|watts?\\s*app|wassup|whatsup|wasapp|watsapp)\\b"),
+                    Regex("\\b(?:whats\\s*app|what\\s*sap|watts?\\s*app|wasapp|watsapp)\\b"),
                     Regex("^what's\\s+app$"),
                     Regex("\\bwhatsapp\\b")
                 )
@@ -61,16 +73,9 @@ class SpeechNormalizer(private val appNameResolver: AppNameResolver) {
                 )
             ),
             PhoneticRule(
-                canonical = "x",
-                patterns = listOf(
-                    Regex("\\b(?:twitter|tweeter|twatter)\\b")
-                )
-            ),
-            PhoneticRule(
                 canonical = "location",
                 patterns = listOf(
-                    Regex("\\b(?:lo\\s*cation|low\\s*cation|no\\s*cation|locate\\s*in|loca\\s*tion)\\b"),
-                    Regex("\\block\\s*up\\b")
+                    Regex("\\b(?:lo\\s*cation|low\\s*cation|no\\s*cation|locate\\s*in|loca\\s*tion)\\b")
                 )
             ),
             PhoneticRule(
@@ -128,29 +133,58 @@ class SpeechNormalizer(private val appNameResolver: AppNameResolver) {
                 )
             )
         )
+
+        // Context-aware rewrites: ONLY apply when governed by an app/messaging/toggle verb
+        // so normal conversational speech ("I like your job", "lock up the door", "hey wassup") stays intact.
+        private val CONTEXT_SCOPED_RULES = listOf(
+            // "open your job" / "play on you do" -> YouTube
+            ScopedRewriteRule(
+                pattern = Regex("\\b(open|launch|start|go\\s+to|close|play|watch|search|find|check|on|in|via|using)\\s+(?:your\\s*job|ur\\s*job|you\\s*do|your\\s*do|your\\s*due|your\\s*dew)\\b"),
+                replacement = "$1 youtube"
+            ),
+            // "open wassup" / "send on wassup" -> WhatsApp
+            ScopedRewriteRule(
+                pattern = Regex("\\b(open|launch|start|go\\s+to|close|send|message|msg|text|call|reply|check|on|in|via|using)\\s+(?:wassup|whatsup|what's\\s+up)\\b"),
+                replacement = "$1 whatsapp"
+            ),
+            // "open twitter" / "post on tweeter" -> X
+            ScopedRewriteRule(
+                pattern = Regex("\\b(open|launch|start|go\\s+to|close|post|search|check|on|in|via|using)\\s+(?:twitter|tweeter|twatter)\\b"),
+                replacement = "$1 x"
+            ),
+            // "turn on lock up" / "disable lock up" -> location (never "lock up the house")
+            ScopedRewriteRule(
+                pattern = Regex("\\b(turn\\s+on|turn\\s+off|switch\\s+on|switch\\s+off|enable|disable|toggle|activate|deactivate|check|my)\\s+lock\\s*up\\b"),
+                replacement = "$1 location"
+            )
+        )
     }
 
-    fun normalize(raw: String): String {
+    fun normalizeWithAlternatives(raw: String): NormalizationResult {
         val original = raw.trim().lowercase()
         var t = original
 
-        // Vosk emits [unk] for out-of-vocabulary words; drop them before anything else.
+        // Stage 1: Safe cleanup & wake residue removal
         t = t.replace("[unk]", " ").replace(Regex("\\s+"), " ").trim()
         t = t.trimEnd('.', '?', '!', ',', ';').trim()
-
-        // Wake-word residue
         t = t.replace(Regex("^\\s*(hey|hi|okay)\\s+voxyn[,.!]?\\s*"), "")
         t = t.replace(Regex("^\\s*voxyn[,.!]?\\s*"), "")
+        val rawCleaned = t
 
         // Vosk hears "opening/opened" for "open"
         t = t.replace(Regex("^opening\\s+"), "open ")
         t = t.replace(Regex("^opened\\s+"), "open ")
 
-        // Apply phonetic / rhotacism normalization
-        for (rule in PHONETIC_RULES) {
+        // Stage 2: Unambiguous phonetic cleanup
+        for (rule in UNAMBIGUOUS_PHONETIC_RULES) {
             for (pattern in rule.patterns) {
                 t = t.replace(pattern, rule.canonical)
             }
+        }
+
+        // Stage 3: Intent-scoped phonetic rewrites
+        for (rule in CONTEXT_SCOPED_RULES) {
+            t = t.replace(rule.pattern, rule.replacement)
         }
 
         // Spoken numbers to digits
@@ -205,7 +239,14 @@ class SpeechNormalizer(private val appNameResolver: AppNameResolver) {
             }
         }
 
-        val result = t.trim()
+        val canonical = t.trim()
+        val alts = if (canonical != rawCleaned && rawCleaned.isNotEmpty()) listOf(rawCleaned) else emptyList()
+        return NormalizationResult(rawCleaned = rawCleaned, canonical = canonical, alternatives = alts)
+    }
+
+    fun normalize(raw: String): String {
+        val original = raw.trim().lowercase()
+        val result = normalizeWithAlternatives(raw).canonical
         if (result != original) {
             VoxynLogger.i("[NORM] \"$original\" → \"$result\"", "NORM")
         }

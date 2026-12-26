@@ -32,4 +32,14 @@ class CameraCapabilityTest {
         val registry = CapabilityRegistry(listOf(fakeSystem))
         assertNotNull(registry.find("WIFI_ON"))
     }
+
+    @Test
+    fun `camera verify returns Unverified because intent handoff cannot prove capture`() = runBlocking {
+        val cap = CameraCapability(android.content.ContextWrapper(null))
+        val outcome = cap.verify(
+            ActionStep(id = "cam_1", description = "Take photo", actionType = "TAKE_PHOTO", params = emptyMap()),
+            "Camera opened — ready to take a photo"
+        )
+        assertEquals(VerificationOutcome.Unverified, outcome)
+    }
 }

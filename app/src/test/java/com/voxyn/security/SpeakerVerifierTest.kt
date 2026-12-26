@@ -138,4 +138,41 @@ class SpeakerVerifierTest {
         val result = verifier.verify(sample2Audio)
         assertTrue(result is VerificationResult.Verified)
     }
+
+    @Test
+    fun `full-frame DFT separates multi-formant harmonic voices and rejects stale v1 profiles`() {
+        fun formantVoice(f0: Double, f1: Double, f2: Double): ShortArray =
+            ShortArray(16000) { idx ->
+                val t = idx / 16000.0
+                val sample = 0.5 * Math.sin(2.0 * Math.PI * f0 * t) +
+                    0.35 * Math.sin(2.0 * Math.PI * f1 * t) +
+                    0.25 * Math.sin(2.0 * Math.PI * f2 * t)
+                (sample * 10000).toInt().coerceIn(-32768, 32767).toShort()
+            }
+
+        val ownerVoice = formantVoice(135.0, 520.0, 1850.0)
+        val strangerVoice = formantVoice(240.0, 920.0, 4600.0) // F2 > 4kHz tests full-frame DFT bins
+
+        val ownerVp = verifier.extractVoiceprint(ownerVoice)
+        repository.enrollProfile(SpeakerProfile(id = "owner", name = "Owner", isOwner = true, voiceprint = ownerVp))
+
+        assertTrue(verifier.verify(ownerVoice) is VerificationResult.Verified)
+        assertTrue(verifier.verify(strangerVoice) is VerificationResult.RejectedUnknownSpeaker)
+
+        // Persist legacy v1 profile JSON with voiceprintVersion=1 and verify reload skips it cleanly
+        val vpJsonList = ownerVp.joinToString(",") { it.toString() }
+        val legacyJson = """[{"id":"legacy","name":"LegacyOwner","isOwner":true,"voiceprintVersion":1,"voiceprint":[$vpJsonList]}]"""
+        File(tempFolder, "speaker_profiles.json").writeText(legacyJson, Charsets.UTF_8)
+        val reloaded = SpeakerProfileRepository(baseDir = tempFolder)
+        assertTrue(reloaded.getAllProfiles().isEmpty())
+        assertTrue(reloaded.hasLegacyProfilesNeedingUpgrade())
+        assertEquals(listOf("LegacyOwner"), reloaded.getLegacyProfileNamesNeedingUpgrade())
+
+        // Re-enrolling replaces legacy state cleanly and persists v2 across disk reload
+        reloaded.enrollProfile(SpeakerProfile(id = "owner", name = "LegacyOwner", isOwner = true, voiceprint = ownerVp))
+        assertFalse(reloaded.hasLegacyProfilesNeedingUpgrade())
+        val persistedReload = SpeakerProfileRepository(baseDir = tempFolder)
+        assertEquals(1, persistedReload.getAllProfiles().size)
+        assertEquals(SpeakerVerifier.VOICEPRINT_VERSION, persistedReload.getAllProfiles().first().voiceprintVersion)
+    }
 }

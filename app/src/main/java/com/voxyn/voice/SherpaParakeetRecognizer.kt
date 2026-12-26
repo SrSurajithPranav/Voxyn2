@@ -41,14 +41,38 @@ import kotlinx.coroutines.withTimeoutOrNull
  */
 class SherpaParakeetRecognizer(
     private val context: Context,
-    private val modelManager: ParakeetModelManager
+    private val modelManager: ParakeetModelManager,
+    private val captureMode: CaptureMode = CaptureMode.ACTIVE_COMMAND
 ) : SpeechRecognizerEngine {
 
+    enum class CaptureMode {
+        SINGLE_SEGMENT,
+        ACTIVE_COMMAND
+    }
+
     companion object {
-        private const val SAMPLE_RATE        = 16000
-        private const val SILENCE_TIMEOUT_MS = 8_000L   // no speech at all → give up
-        private const val MAX_SESSION_MS     = 20_000L  // hard cap per listen
-        private const val CHUNK_SAMPLES      = 512      // 32 ms at 16 kHz
+        private const val SAMPLE_RATE          = 16000
+        private const val SILENCE_TIMEOUT_MS   = 8_000L   // no speech at all -> give up
+        private const val CONTINUATION_HOLD_MS = 700L     // extra wait after 0.45s VAD pause for multi-clause speech
+        private const val MAX_SESSION_MS       = 20_000L  // hard cap per listen
+        private const val CHUNK_SAMPLES        = 512      // 32 ms at 16 kHz
+
+        private val FAST_EXIT_COMMANDS = setOf(
+            "turn off", "stop listening", "go to sleep", "cancel", "stop", "yes", "no", "send", "confirm"
+        )
+
+        internal fun shouldFinalizeImmediately(text: String): Boolean {
+            val clean = text.trim().lowercase().trimEnd('.', '?', '!', ',')
+            return clean in FAST_EXIT_COMMANDS
+        }
+
+        internal fun mergeTranscriptSegments(segments: List<String>): String =
+            segments
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .joinToString(" ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
     }
 
     @Volatile
@@ -61,8 +85,6 @@ class SherpaParakeetRecognizer(
     @Volatile private var audioRecord: AudioRecord? = null
     private val audioRecordLock = Any()
     private var vad: Vad? = null
-    private var echoCanceler: android.media.audiofx.AcousticEchoCanceler? = null
-    private var noiseSuppressor: android.media.audiofx.NoiseSuppressor? = null
 
     override fun start(listener: SpeechRecognizerEngine.Listener): Boolean {
         if (isRunning || audioRecord != null || job?.isCompleted == false) return false
@@ -128,73 +150,118 @@ class SherpaParakeetRecognizer(
                     throw IllegalStateException("AudioRecord failed to enter recording state")
                 }
             }
+            listener?.onAudioSessionReady(record.audioSessionId)
 
-            VoxynLogger.i("ASR: command capture started", "ASR")
+            VoxynLogger.i("ASR: command capture started (mode=$captureMode)", "ASR")
             var startTime = SystemClock.elapsedRealtime()
             var speechNotified = false
             var consecutiveReadFailures = 0
             val buffer = ShortArray(CHUNK_SAMPLES)
 
-            while (isActive && isRunning) {
-            val read = record.read(buffer, 0, buffer.size)
-            if (read <= 0) {
-                consecutiveReadFailures++
-                if (read < 0 || consecutiveReadFailures >= 30) {
-                    throw IllegalStateException("Microphone read stalled (code=$read)")
-                }
-                delay(15L)
-                continue
-            }
-            consecutiveReadFailures = 0
-            val now = SystemClock.elapsedRealtime()
+            val aggregatedTexts = mutableListOf<String>()
+            val aggregatedFloats = ArrayList<Float>(SAMPLE_RATE * 4)
+            var totalInferenceMs = 0L
+            var lastSegmentEndedAtMs = 0L
 
-            val samples = FloatArray(read) { buffer[it] / 32768.0f }
-            var energy = 0.0
-            for (sample in samples) energy += sample * sample
-            val rms = kotlin.math.sqrt(energy / read)
-            listener?.onAudioLevel(if (rms > 0.0) (20.0 * kotlin.math.log10(rms)).toFloat() else -90f)
-            vadEngine.acceptWaveform(samples)
-
-            if (vadEngine.isSpeechDetected() && !speechNotified) {
-                speechNotified = true
-                VoxynLogger.i("ASR: speech detected", "ASR")
-                listener?.onSpeechDetected()
-            }
-
-            while (!vadEngine.empty()) {
-                val segment = vadEngine.front()
-                vadEngine.pop()
-                val segSamples = segment.samples
-                val audioMs = segSamples.size * 1000L / SAMPLE_RATE
-                VoxynLogger.i("ASR: speech segment complete (audio duration = ${audioMs} ms)", "ASR")
-
-                VoxynLogger.i("ASR: inference started", "ASR")
-                val t0 = SystemClock.elapsedRealtime()
-                val text = runInference(recognizer, segSamples)
-                val inferenceMs = SystemClock.elapsedRealtime() - t0
-                VoxynLogger.i("ASR: inference completed in ${inferenceMs} ms", "ASR")
-
-                if (text.isNotBlank()) {
-                    VoxynLogger.i("ASR: transcript = \"$text\"", "ASR")
-                    val shortSamples = ShortArray(segSamples.size) {
-                        (segSamples[it] * 32767.0f).toInt().coerceIn(-32768, 32767).toShort()
+            fun emitAggregatedResult() {
+                val mergedText = mergeTranscriptSegments(aggregatedTexts)
+                if (mergedText.isNotEmpty()) {
+                    val totalAudioMs = aggregatedFloats.size * 1000L / SAMPLE_RATE
+                    val shortSamples = ShortArray(aggregatedFloats.size) { idx ->
+                        (aggregatedFloats[idx] * 32767.0f).toInt().coerceIn(-32768, 32767).toShort()
                     }
-                    listener?.onResult(text, audioMs, inferenceMs, shortSamples)
+                    VoxynLogger.i("ASR: transcript = \"$mergedText\"", "ASR")
+                    listener?.onResult(mergedText, totalAudioMs, totalInferenceMs, shortSamples)
+                }
+            }
+
+            while (isActive && isRunning) {
+                val read = record.read(buffer, 0, buffer.size)
+                if (read <= 0) {
+                    consecutiveReadFailures++
+                    if (read < 0 || consecutiveReadFailures >= 30) {
+                        throw IllegalStateException("Microphone read stalled (code=$read)")
+                    }
+                    delay(15L)
+                    continue
+                }
+                consecutiveReadFailures = 0
+                val now = SystemClock.elapsedRealtime()
+
+                val samples = FloatArray(read) { buffer[it] / 32768.0f }
+                var energy = 0.0
+                for (sample in samples) energy += sample * sample
+                val rms = kotlin.math.sqrt(energy / read)
+                listener?.onAudioLevel(if (rms > 0.0) (20.0 * kotlin.math.log10(rms)).toFloat() else -90f)
+                vadEngine.acceptWaveform(samples)
+
+                if (vadEngine.isSpeechDetected() && !speechNotified) {
+                    speechNotified = true
+                    VoxynLogger.i("ASR: speech detected", "ASR")
+                    listener?.onSpeechDetected()
+                }
+
+                while (!vadEngine.empty()) {
+                    val segment = vadEngine.front()
+                    vadEngine.pop()
+                    val segSamples = segment.samples
+                    val audioMs = segSamples.size * 1000L / SAMPLE_RATE
+                    VoxynLogger.i("ASR: speech segment complete (audio duration = ${audioMs} ms)", "ASR")
+
+                    val t0 = SystemClock.elapsedRealtime()
+                    val text = runInference(recognizer, segSamples)
+                    val inferenceMs = SystemClock.elapsedRealtime() - t0
+                    totalInferenceMs += inferenceMs
+                    VoxynLogger.i("ASR: inference completed in ${inferenceMs} ms", "ASR")
+
+                    if (text.isNotBlank()) {
+                        aggregatedTexts.add(text)
+                        for (s in segSamples) aggregatedFloats.add(s)
+                        lastSegmentEndedAtMs = SystemClock.elapsedRealtime()
+
+                        val combinedSoFar = mergeTranscriptSegments(aggregatedTexts)
+                        listener?.onPartial(combinedSoFar)
+
+                        if (captureMode == CaptureMode.SINGLE_SEGMENT || shouldFinalizeImmediately(combinedSoFar)) {
+                            emitAggregatedResult()
+                            isRunning = false
+                            return
+                        }
+                    } else if (aggregatedTexts.isEmpty()) {
+                        // Noise that VAD treated as speech before any real words; keep waiting.
+                        VoxynLogger.i("ASR: empty transcript — continuing listening", "ASR")
+                        speechNotified = false
+                        startTime = now
+                    }
+                }
+
+                val hasBufferedTranscript = aggregatedTexts.isNotEmpty()
+                if (hasBufferedTranscript &&
+                    !vadEngine.isSpeechDetected() &&
+                    now - lastSegmentEndedAtMs >= CONTINUATION_HOLD_MS
+                ) {
+                    emitAggregatedResult()
                     isRunning = false
                     return
-                } else {
-                    // Noise that VAD treated as speech but the model heard nothing.
-                    VoxynLogger.i("ASR: empty transcript — continuing continuous listening", "ASR")
-                    speechNotified = false
-                    startTime = now
                 }
-            }
 
-            if (speechNotified && now - startTime >= MAX_SESSION_MS) {
-                VoxynLogger.i("ASR: session cap reached — resetting segment", "ASR")
-                speechNotified = false
-                startTime = now
-            }
+                if (!speechNotified && !hasBufferedTranscript && now - startTime >= SILENCE_TIMEOUT_MS) {
+                    listener?.onNoSpeech()
+                    isRunning = false
+                    return
+                }
+
+                if (now - startTime >= MAX_SESSION_MS) {
+                    if (hasBufferedTranscript) {
+                        emitAggregatedResult()
+                        isRunning = false
+                        return
+                    } else if (speechNotified) {
+                        VoxynLogger.i("ASR: session cap reached — resetting segment", "ASR")
+                        speechNotified = false
+                        startTime = now
+                    }
+                }
                 kotlinx.coroutines.yield()
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -261,20 +328,6 @@ class SherpaParakeetRecognizer(
             try { record.release() } catch (_: Exception) {}
             null
         } else {
-            runCatching {
-                if (android.media.audiofx.AcousticEchoCanceler.isAvailable()) {
-                    echoCanceler = android.media.audiofx.AcousticEchoCanceler.create(record.audioSessionId)?.apply {
-                        enabled = true
-                        VoxynLogger.i("AcousticEchoCanceler enabled on mic session", "ASR")
-                    }
-                }
-                if (android.media.audiofx.NoiseSuppressor.isAvailable()) {
-                    noiseSuppressor = android.media.audiofx.NoiseSuppressor.create(record.audioSessionId)?.apply {
-                        enabled = true
-                        VoxynLogger.i("NoiseSuppressor enabled on mic session", "ASR")
-                    }
-                }
-            }
             record
         }
     }.onFailure {
@@ -282,10 +335,6 @@ class SherpaParakeetRecognizer(
     }.getOrNull()
 
     private fun releaseAudioRecord(): Boolean = synchronized(audioRecordLock) {
-        try { echoCanceler?.release() } catch (_: Exception) {}
-        echoCanceler = null
-        try { noiseSuppressor?.release() } catch (_: Exception) {}
-        noiseSuppressor = null
         val record = audioRecord ?: return@synchronized true
         try {
             if (record.recordingState == AudioRecord.RECORDSTATE_RECORDING) record.stop()

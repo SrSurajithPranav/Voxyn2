@@ -51,6 +51,7 @@ fun MainScreen(
     val asrState by viewModel.asrState.collectAsState()
     val storagePrompt by viewModel.storagePrompt.collectAsState()
     val enrolledProfiles by viewModel.enrolledProfiles.collectAsState()
+    val legacyUpgradeNames by viewModel.legacyUpgradeNames.collectAsState()
     val enrollmentState by viewModel.enrollmentState.collectAsState()
     var input by remember { mutableStateOf("") }
 
@@ -104,16 +105,20 @@ fun MainScreen(
                     modifier = Modifier.weight(1.3f),
                     border = BorderStroke(
                         1.dp,
-                        if (enrolledProfiles.isEmpty()) WARN_COLOR.copy(alpha = 0.7f) else SUCCESS_COLOR.copy(alpha = 0.6f)
+                        if (enrolledProfiles.isEmpty() || legacyUpgradeNames.isNotEmpty()) WARN_COLOR.copy(alpha = 0.7f) else SUCCESS_COLOR.copy(alpha = 0.6f)
                     ),
                     colors = ButtonDefaults.outlinedButtonColors(containerColor = VoxynSurface),
                     shape = RoundedCornerShape(12.dp),
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
                 ) {
-                    val label = if (enrolledProfiles.isEmpty()) "🎙 Add My Voice" else "🎙 Voice ID (${enrolledProfiles.size}/25)"
+                    val label = when {
+                        legacyUpgradeNames.isNotEmpty() -> "🎙 Upgrade Voice ID"
+                        enrolledProfiles.isEmpty() -> "🎙 Add My Voice"
+                        else -> "🎙 Voice ID (${enrolledProfiles.size}/25)"
+                    }
                     Text(
                         label,
-                        color = if (enrolledProfiles.isEmpty()) WARN_COLOR else SUCCESS_COLOR,
+                        color = if (enrolledProfiles.isEmpty() || legacyUpgradeNames.isNotEmpty()) WARN_COLOR else SUCCESS_COLOR,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1
@@ -245,6 +250,7 @@ fun MainScreen(
         if (showVoiceProfilesDialog) {
             VoiceProfilesDialog(
                 profiles = enrolledProfiles,
+                legacyUpgradeNames = legacyUpgradeNames,
                 enrollmentState = enrollmentState,
                 activeVoiceOption = activeVoiceOption,
                 onEnroll = { name, isOwner -> viewModel.startEnrollment(name, isOwner) },
@@ -582,6 +588,7 @@ private val MicIcon: ImageVector by lazy {
 @Composable
 private fun VoiceProfilesDialog(
     profiles: List<SpeakerProfile>,
+    legacyUpgradeNames: List<String>,
     enrollmentState: VoiceEnrollmentState,
     activeVoiceOption: VoiceOption?,
     onEnroll: (name: String, isOwner: Boolean) -> Unit,
@@ -596,8 +603,8 @@ private fun VoiceProfilesDialog(
     onClearStatus: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    var profileName by remember { mutableStateOf(if (profiles.isEmpty()) "Owner" else "") }
-    var isOwner by remember { mutableStateOf(profiles.isEmpty()) }
+    var profileName by remember { mutableStateOf(legacyUpgradeNames.firstOrNull() ?: if (profiles.isEmpty()) "Owner" else "") }
+    var isOwner by remember { mutableStateOf(profiles.isEmpty() || legacyUpgradeNames.isNotEmpty()) }
 
     val audioPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
@@ -667,6 +674,23 @@ private fun VoiceProfilesDialog(
                         fontSize = 11.sp,
                         lineHeight = 16.sp
                     )
+                }
+
+                if (legacyUpgradeNames.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(WARN_COLOR.copy(alpha = 0.14f), RoundedCornerShape(8.dp))
+                            .border(1.dp, WARN_COLOR.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                            .padding(10.dp)
+                    ) {
+                        Text(
+                            "Voice ID v2 upgrade: Previous profile(s) (${legacyUpgradeNames.joinToString(", ")}) used an older acoustic format. Tap Record below to re-enroll cleanly.",
+                            color = WARN_COLOR,
+                            fontSize = 11.sp,
+                            lineHeight = 16.sp
+                        )
+                    }
                 }
 
                 // Enrolled Profiles List Header

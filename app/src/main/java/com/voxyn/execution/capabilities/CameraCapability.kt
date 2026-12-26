@@ -60,46 +60,49 @@ class CameraCapability(
         return try {
             when (step.actionType) {
                 "TAKE_PHOTO" -> {
-                    val delaySeconds = step.params["delay_seconds"]?.toLongOrNull() ?: 0L
+                    val delaySeconds = step.params["delay_seconds"]?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
                     if (delaySeconds > 0) {
-                        VoxynLogger.i("Delaying photo capture for $delaySeconds seconds", "CAPABILITY")
+                        VoxynLogger.i("Waiting $delaySeconds seconds before opening camera", "CAPABILITY")
                         delay(delaySeconds * 1000L)
                     }
 
                     val intent = Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA).apply {
                         flags = Intent.FLAG_ACTIVITY_NEW_TASK
                     }
+                    if (!canResolveIntent(intent)) {
+                        return PhaseResult.Failure("No camera app is available on this device", canFallback = false)
+                    }
                     context.startActivity(intent)
 
                     val msg = if (delaySeconds > 0) {
-                        "Taking photo after $delaySeconds seconds"
+                        "Camera opened after $delaySeconds seconds — tap shutter to take your photo"
                     } else {
-                        "Opening Camera to take a photo"
+                        "Camera opened — ready to take a photo"
                     }
                     PhaseResult.Success(msg)
                 }
 
                 "RECORD_VIDEO" -> {
-                    val durationSeconds = step.params["duration_seconds"]?.toLongOrNull() ?: 0L
                     val intent = Intent(MediaStore.INTENT_ACTION_VIDEO_CAMERA).apply {
                         flags = Intent.FLAG_ACTIVITY_NEW_TASK
                     }
+                    if (!canResolveIntent(intent)) {
+                        return PhaseResult.Failure("No video camera app is available on this device", canFallback = false)
+                    }
                     context.startActivity(intent)
 
-                    val msg = if (durationSeconds > 0) {
-                        "Opening Camera to record video for $durationSeconds seconds"
-                    } else {
-                        "Opening Camera to record video"
-                    }
-                    PhaseResult.Success(msg)
+                    PhaseResult.Success("Video camera opened — press record to start")
                 }
 
                 "OPEN_CAMERA" -> {
                     val intent = Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA).apply {
                         flags = Intent.FLAG_ACTIVITY_NEW_TASK
                     }
+                    if (!canResolveIntent(intent)) {
+                        return PhaseResult.Failure("No camera app is available on this device", canFallback = false)
+                    }
                     context.startActivity(intent)
-                    PhaseResult.Success("Opening Camera")
+                    PhaseResult.Success("Camera opened")
                 }
 
                 else -> PhaseResult.Failure(
@@ -115,6 +118,11 @@ class CameraCapability(
             )
         }
     }
+
+    private fun canResolveIntent(intent: Intent): Boolean =
+        runCatching {
+            context.packageManager?.let { pm -> intent.resolveActivity(pm) != null } ?: true
+        }.getOrDefault(false)
 
     override suspend fun verify(step: ActionStep, executionResult: String): VerificationOutcome {
         // A system camera intent only proves that Android accepted the request; it

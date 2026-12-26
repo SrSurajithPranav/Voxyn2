@@ -73,6 +73,19 @@ class WakeModePolicyTest {
     }
 
     @Test
+    fun `rejects ordinary English false positives and mid-sentence homophones in standby`() {
+        assertEquals(WakeDecision.IgnoreInStandby, WakeModePolicy.evaluate(ListeningMode.STANDBY, "vaccine"))
+        assertEquals(WakeDecision.IgnoreInStandby, WakeModePolicy.evaluate(ListeningMode.STANDBY, "I need a vaccine"))
+        assertEquals(WakeDecision.IgnoreInStandby, WakeModePolicy.evaluate(ListeningMode.STANDBY, "oxygen"))
+        assertEquals(WakeDecision.IgnoreInStandby, WakeModePolicy.evaluate(ListeningMode.STANDBY, "check the oxygen level"))
+        assertEquals(WakeDecision.IgnoreInStandby, WakeModePolicy.evaluate(ListeningMode.STANDBY, "boxing"))
+        assertEquals(WakeDecision.IgnoreInStandby, WakeModePolicy.evaluate(ListeningMode.STANDBY, "hey watson"))
+        assertEquals(WakeDecision.IgnoreInStandby, WakeModePolicy.evaluate(ListeningMode.STANDBY, "hey vaccine turn on wifi"))
+        assertEquals(WakeDecision.IgnoreInStandby, WakeModePolicy.evaluate(ListeningMode.STANDBY, "she said hey vixen yesterday"))
+        assertEquals(WakeDecision.IgnoreInStandby, WakeModePolicy.evaluate(ListeningMode.STANDBY, "hey vaccine", confidence = 0.25f))
+    }
+
+    @Test
     fun `enters standby on turn off or sleep phrases`() {
         assertEquals(WakeDecision.EnterStandby, WakeModePolicy.evaluate(ListeningMode.ACTIVE, "turn off"))
         assertEquals(WakeDecision.EnterStandby, WakeModePolicy.evaluate(ListeningMode.ACTIVE, "Stop listening"))

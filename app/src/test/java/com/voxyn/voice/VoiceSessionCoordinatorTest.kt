@@ -54,6 +54,9 @@ class VoiceSessionCoordinatorTest {
         val gateResult = coordinator.onSpeechResult(sid, "open youtube", 1000L, tone)
         assertTrue(gateResult is GateResult.Authorized)
         assertEquals(SessionState.PROCESSING, coordinator.getState())
+        val snapshot = diagnostics.getSnapshot()
+        assertTrue("Expected negative dBFS < -5dB, got ${snapshot.rmsEnergyDb}", snapshot.rmsEnergyDb < -5f && snapshot.rmsEnergyDb > -40f)
+        assertEquals(false, snapshot.isClipping)
 
         coordinator.onCommandExecuting(sid)
         assertEquals(SessionState.EXECUTING, coordinator.getState())

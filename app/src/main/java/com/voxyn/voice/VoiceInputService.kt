@@ -8,7 +8,6 @@ import android.app.Service
 import android.content.pm.ServiceInfo
 import android.content.Context
 import android.content.Intent
-import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.AutomaticGainControl
@@ -33,15 +32,12 @@ import kotlinx.coroutines.launch
 import org.koin.android.ext.android.inject
 
 /**
- * VoiceInputService — listens for a spoken command through the active
- * SpeechRecognizerEngine (sherpa-onnx/Parakeet, with Vosk as a fallback) and
- * runs the engine.
+ * VoiceInputService — two-stage continuous voice input loop:
+ * - STANDBY: lightweight Vosk wake spotting waiting for "Hey VOXYN"
+ * - ACTIVE: Parakeet-TDT offline transducer with multi-segment utterance aggregation
  *
- * The service re-arms listening after every command and silence interval. There
- * is no wake phrase; the foreground service owns the continuous listening loop.
- *
- * TTS never speaks while the microphone is open: audio focus is released before
- * the engine speaks and re-acquired before listening again.
+ * The service owns the single hardware AudioEffect lifecycle (AEC/NS/AGC) via
+ * [SpeechRecognizerEngine.Listener.onAudioSessionReady] and coordinates TTS/echo tails.
  */
 class VoiceInputService : Service() {
 
@@ -71,14 +67,13 @@ class VoiceInputService : Service() {
 
     private var activeEngine      : SpeechRecognizerEngine? = null
     private var audioManager      : AudioManager? = null
-    private var audioFocusRequest : AudioFocusRequest? = null
     private var consecutiveFailures = 0
     private var currentSessionId  : String = ""
     private val captureCallbackEpoch = RecognizerCallbackEpoch()
     @Volatile private var activeCaptureId: String? = null
     private var wakeLock          : android.os.PowerManager.WakeLock? = null
 
-    // ─── Phase 1: Audio hygiene effects (attached after AudioRecord starts) ──
+    // ─── Phase 1: Audio hygiene effects (single owner via onAudioSessionReady) ──
     private var echoCanceler : AcousticEchoCanceler? = null
     private var noiseSuppressor: NoiseSuppressor? = null
     private var gainControl  : AutomaticGainControl? = null
@@ -172,9 +167,9 @@ class VoiceInputService : Service() {
                 terminalUnavailable = false
                 stopping = false
 
-                // If capture is already healthy, update mode/label in-place instead of
-                // tearing down AudioRecord and risking a ProcessMicrophoneLease race.
-                if (isListening && activeEngine?.isRunning == true) {
+                // Keep running in-place only if the current recognizer matches the requested mode.
+                val needsEngineUpgrade = activateNow && activeEngine is VoskCommandRecognizer && engineProvider.isParakeetPreferred()
+                if (isListening && activeEngine?.isRunning == true && !needsEngineUpgrade) {
                     updateNotification(modeNotificationText())
                     val islandState = if (listeningMode == ListeningMode.ACTIVE) com.voxyn.overlay.IslandState.LISTENING else com.voxyn.overlay.IslandState.IDLE
                     val overlayLabel = if (listeningMode == ListeningMode.ACTIVE) "LISTENING" else "IDLE"
@@ -265,7 +260,7 @@ class VoiceInputService : Service() {
             maybeDownloadAsrModel()
         }
 
-        val recognizerEngine = engineProvider.currentEngine()
+        val recognizerEngine = engineProvider.engineForMode(listeningMode)
         activeEngine = recognizerEngine
         if (!recognizerEngine.start(listener)) {
             engineProvider.reportEngineFailure(recognizerEngine, "Engine start returned false")
@@ -293,8 +288,6 @@ class VoiceInputService : Service() {
                     val overlayLabel = if (listeningMode == ListeningMode.ACTIVE) "LISTENING" else "IDLE"
                     islandSurfaceStore.setVoiceState(islandState, modeStatusLabel())
                     OverlayService.instance?.setState(overlayLabel, modeStatusLabel())
-                    val fallbackSid = audioSessionIdFor(fallbackEngine)
-                    if (fallbackSid > 0) attachAudioEffects(fallbackSid)
                     diagnostics.recordFallback("Primary recognizer start returned false")
                     VoxynLogger.i("Command listening started via fallback (${fallbackEngine::class.simpleName})", "VOICE")
                 }
@@ -307,17 +300,8 @@ class VoiceInputService : Service() {
         OverlayService.instance?.setState(overlayLabel, modeStatusLabel())
         coordinator.onListeningStarted(currentSessionId, recognizerEngine::class.simpleName ?: "Engine")
 
-        val sid = audioSessionIdFor(recognizerEngine)
-        if (sid > 0) attachAudioEffects(sid)
-
         VoxynLogger.i("Listening active mode=$listeningMode (${recognizerEngine::class.simpleName})", "VOICE")
     }
-
-    private fun audioSessionIdFor(recognizerEngine: SpeechRecognizerEngine): Int = when (recognizerEngine) {
-            is SherpaParakeetRecognizer -> recognizerEngine.getAudioSessionId()
-            is VoskCommandRecognizer    -> recognizerEngine.getAudioSessionId()
-            else                        -> -1
-        }
 
     private fun computeRms(samples: ShortArray?): Float {
         if (samples == null || samples.isEmpty()) return 0f
@@ -339,6 +323,13 @@ class VoiceInputService : Service() {
         private var lastPartialAt = 0L
 
         private fun isCurrentCapture(): Boolean = !stopping && captureCallbackEpoch.isCurrent(generation)
+
+        override fun onAudioSessionReady(audioSessionId: Int) {
+            if (!isCurrentCapture() || audioSessionId <= 0) return
+            mainHandler.post {
+                if (isCurrentCapture()) attachAudioEffects(audioSessionId)
+            }
+        }
 
         override fun onSpeechDetected() {
             if (isCurrentCapture() && listeningMode == ListeningMode.ACTIVE) {
@@ -363,6 +354,7 @@ class VoiceInputService : Service() {
         override fun onResult(text: String, audioDurationMs: Long, inferenceMs: Long, audioSamples: ShortArray?) {
             mainHandler.post {
                 if (!isCurrentCapture()) return@post
+                activeEngine?.let { engineProvider.reportEngineSuccess(it) }
                 if (SelfEchoGuard.isSelfEcho(text, tts.lastSpokenText, tts.msSinceSpeechEnded(), tts.isSpeaking())) {
                     VoxynLogger.i("Dropped self-echo transcript: \"$text\"", "VOICE")
                     islandSurfaceStore.clearCapture(captureId, message = modeStatusLabel())
@@ -372,7 +364,7 @@ class VoiceInputService : Service() {
                 }
 
                 islandSurfaceStore.setVoiceState(com.voxyn.overlay.IslandState.VERIFYING, "Verifying speaker")
-                val am = getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+                val am = audioManager ?: (getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager)
                 val isMediaPlaying = am?.isMusicActive == true
                 val gateOutcome = coordinator.onSpeechResult(sessionId, text, audioDurationMs, audioSamples, isMediaPlaying)
                 val profiles = speakerProfileRepository.getAllProfiles()
@@ -441,6 +433,7 @@ class VoiceInputService : Service() {
         override fun onNoSpeech() {
             mainHandler.post {
                 if (!isCurrentCapture()) return@post
+                activeEngine?.let { engineProvider.reportEngineSuccess(it) }
                 islandSurfaceStore.clearCapture(captureId, message = "No speech recognized")
                 activeCaptureId = null
                 handleSilence("no-speech")
@@ -513,7 +506,6 @@ class VoiceInputService : Service() {
         isListening = false
         captureCallbackEpoch.advance()
         releaseAudioEffects()
-        releaseAudioFocus()
         islandSurfaceStore.setVoiceState(com.voxyn.overlay.IslandState.PROCESSING, "Processing command")
         consecutiveFailures = 0
         updateNotification("Processing: \"$text\"...")
@@ -530,7 +522,6 @@ class VoiceInputService : Service() {
         isListening = false
         captureCallbackEpoch.advance()
         releaseAudioEffects()
-        releaseAudioFocus()
         coordinator.onSessionEnded()
         currentSessionId = ""
         scope.launch {
@@ -559,7 +550,6 @@ class VoiceInputService : Service() {
         isListening = false
         captureCallbackEpoch.advance()
         releaseAudioEffects()
-        releaseAudioFocus()
         coordinator.onSessionEnded()
         currentSessionId = ""
         updateNotification(modeNotificationText())
@@ -599,12 +589,12 @@ class VoiceInputService : Service() {
 
     private fun handleSilence(reason: String) {
         if (stopping) return
+        diagnostics.recordEvent("Silence re-arm: $reason")
         val previousEngine = activeEngine
         activeEngine = null
         isListening = false
         captureCallbackEpoch.advance()
         releaseAudioEffects()
-        releaseAudioFocus()
         if (listeningMode == ListeningMode.ACTIVE) {
             OverlayService.instance?.setState("LISTENING", modeStatusLabel())
         } else {
@@ -635,7 +625,6 @@ class VoiceInputService : Service() {
         isListening = false
         islandSurfaceStore.clearCapture(captureId, unavailable = true)
         releaseAudioEffects()
-        releaseAudioFocus()
         OverlayService.instance?.setState("RECOVERING", "Voice engine unavailable")
         updateNotification("VOXYN — voice engine unavailable; tap to resume")
     }
@@ -648,7 +637,6 @@ class VoiceInputService : Service() {
         activeEngine?.stop()
         activeEngine = null
         releaseAudioEffects()
-        releaseAudioFocus()
         coordinator.onSessionEnded()
         currentSessionId = ""
     }
@@ -710,28 +698,6 @@ class VoiceInputService : Service() {
         releaseOptionalEffect(effect, release, clear) { reason ->
             diagnostics.recordEvent("Audio effect $name release failed: $reason")
             VoxynLogger.w("Audio effect $name release failed: $reason", "VOICE")
-        }
-    }
-
-    // ─── Audio focus ──────────────────────────────────────────────────
-
-    private fun requestAudioFocus() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            audioFocusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT).build()
-            audioManager?.requestAudioFocus(audioFocusRequest!!)
-        } else {
-            @Suppress("DEPRECATION")
-            audioManager?.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
-        }
-    }
-
-    private fun releaseAudioFocus() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            audioFocusRequest?.let { audioManager?.abandonAudioFocusRequest(it) }
-            audioFocusRequest = null
-        } else {
-            @Suppress("DEPRECATION")
-            audioManager?.abandonAudioFocus(null)
         }
     }
 

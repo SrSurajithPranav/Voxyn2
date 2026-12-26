@@ -13,7 +13,8 @@ data class SpeakerProfile(
     val pitch: Float = 1.0f,
     val speechRate: Float = 1.0f,
     val timbre: String = "male",
-    val sampleVoiceprints: List<FloatArray> = listOf(voiceprint)
+    val sampleVoiceprints: List<FloatArray> = listOf(voiceprint),
+    val voiceprintVersion: Int = SpeakerVerifier.VOICEPRINT_VERSION
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true

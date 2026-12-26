@@ -35,6 +35,7 @@ sealed class VerificationResult {
 class SpeakerVerifier(private val repository: SpeakerProfileRepository) {
 
     companion object {
+        const val VOICEPRINT_VERSION = 2
         const val EMBEDDING_DIM = 32
         const val SIMILARITY_THRESHOLD = 0.72f
         const val MEDIA_PLAYING_THRESHOLD = 0.82f
@@ -47,13 +48,39 @@ class SpeakerVerifier(private val repository: SpeakerProfileRepository) {
         private const val NUM_FILTERS = 26
     }
 
+    private val numBins = FRAME_SIZE / 2 + 1
+
+    // Precomputed DFT cosine/sine twiddle tables for full-frame 256-sample transform
+    private val dftCosTable: FloatArray by lazy {
+        FloatArray(numBins * FRAME_SIZE).also { tbl ->
+            for (k in 0 until numBins) {
+                val base = k * FRAME_SIZE
+                val angleK = 2.0 * Math.PI * k / FRAME_SIZE
+                for (n in 0 until FRAME_SIZE) {
+                    tbl[base + n] = cos(angleK * n).toFloat()
+                }
+            }
+        }
+    }
+
+    private val dftSinTable: FloatArray by lazy {
+        FloatArray(numBins * FRAME_SIZE).also { tbl ->
+            for (k in 0 until numBins) {
+                val base = k * FRAME_SIZE
+                val angleK = 2.0 * Math.PI * k / FRAME_SIZE
+                for (n in 0 until FRAME_SIZE) {
+                    tbl[base + n] = sin(angleK * n).toFloat()
+                }
+            }
+        }
+    }
+
     // Mel-scale triangular filterbank bin boundaries precomputed for 16kHz
     private val filterBankBins: Array<IntArray> by lazy {
         val lowMel = hzToMel(80.0)
         val highMel = hzToMel(7600.0)
         val melStep = (highMel - lowMel) / (NUM_FILTERS + 1)
         val binPts = IntArray(NUM_FILTERS + 2)
-        val numBins = FRAME_SIZE / 2 + 1
         for (i in 0 until NUM_FILTERS + 2) {
             val m = lowMel + i * melStep
             val hz = melToHz(m)
@@ -68,14 +95,14 @@ class SpeakerVerifier(private val repository: SpeakerProfileRepository) {
     private fun melToHz(mel: Double): Double = 700.0 * (10.0.pow(mel / 2595.0) - 1.0)
 
     /**
-     * Extracts an acoustic voiceprint embedding (32-dim MFCC + Delta with CMN)
-     * from raw 16kHz PCM16 audio.
+     * Extracts an acoustic voiceprint embedding (32-dim MFCC + StdDev) from raw 16kHz PCM16 audio
+     * using full-frame windowed DFT and active-frame selection.
      */
     fun extractVoiceprint(samples: ShortArray): FloatArray {
         val embedding = FloatArray(EMBEDDING_DIM)
         if (samples.size < MIN_SAMPLES) return embedding
 
-        // 1. Pre-emphasis: y[n] = x[n] - 0.97 * x[n-1] to remove 1/f spectral tilt
+        // 1. Pre-emphasis: y[n] = x[n] - 0.97 * x[n-1] to flatten spectral tilt
         val pre = FloatArray(samples.size)
         pre[0] = samples[0].toFloat() / 32768.0f
         for (i in 1 until samples.size) {
@@ -85,29 +112,41 @@ class SpeakerVerifier(private val repository: SpeakerProfileRepository) {
         val numFrames = (pre.size - FRAME_SIZE) / STEP
         if (numFrames <= 0) return embedding
 
-        val numBins = FRAME_SIZE / 2 + 1
         val hamming = FloatArray(FRAME_SIZE) { n ->
             (0.54 - 0.46 * cos(2.0 * Math.PI * n / (FRAME_SIZE - 1))).toFloat()
         }
 
-        val frameMfccs = ArrayList<FloatArray>(numFrames)
+        val allFrameMfccs = ArrayList<FloatArray>(numFrames)
+        val frameEnergies = FloatArray(numFrames)
+        var peakEnergy = 0f
 
-        // FFT & Mel filterbank per frame
+        val cosTbl = dftCosTable
+        val sinTbl = dftSinTable
+        val windowed = FloatArray(FRAME_SIZE)
+
+        // Full-frame DFT & Mel filterbank per frame
         for (f in 0 until numFrames) {
             val offset = f * STEP
-            val powerSpec = FloatArray(numBins)
+            var energySum = 0f
+            for (n in 0 until FRAME_SIZE) {
+                val w = pre[offset + n] * hamming[n]
+                windowed[n] = w
+                energySum += w * w
+            }
+            frameEnergies[f] = energySum
+            if (energySum > peakEnergy) peakEnergy = energySum
 
+            val powerSpec = FloatArray(numBins)
             for (k in 0 until numBins) {
-                var real = 0.0
-                var imag = 0.0
-                val angleK = 2.0 * Math.PI * k / FRAME_SIZE
-                for (n in 0 until FRAME_SIZE step 2) {
-                    val s = pre[offset + n] * hamming[n]
-                    val a = angleK * n
-                    real += s * cos(a)
-                    imag -= s * sin(a)
+                val base = k * FRAME_SIZE
+                var real = 0.0f
+                var imag = 0.0f
+                for (n in 0 until FRAME_SIZE) {
+                    val s = windowed[n]
+                    real += s * cosTbl[base + n]
+                    imag -= s * sinTbl[base + n]
                 }
-                powerSpec[k] = (real * real + imag * imag).toFloat()
+                powerSpec[k] = real * real + imag * imag
             }
 
             // Apply 26 triangular Mel filters
@@ -142,8 +181,13 @@ class SpeakerVerifier(private val repository: SpeakerProfileRepository) {
                 }
                 mfcc[i - 1] = sum.toFloat()
             }
-            frameMfccs.add(mfcc)
+            allFrameMfccs.add(mfcc)
         }
+
+        // Focus pooling on voiced/active frames (>2% of peak frame energy) when enough active frames exist
+        val activeThreshold = peakEnergy * 0.02f
+        val activeMfccs = allFrameMfccs.filterIndexed { idx, _ -> frameEnergies[idx] >= activeThreshold }
+        val frameMfccs = if (activeMfccs.size >= 4) activeMfccs else allFrameMfccs
 
         // Aggregate mean static coefficients
         val meanStatic = FloatArray(16)

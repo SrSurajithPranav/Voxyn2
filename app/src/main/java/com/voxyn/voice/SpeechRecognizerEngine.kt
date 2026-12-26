@@ -34,6 +34,9 @@ interface SpeechRecognizerEngine {
     }
 
     interface Listener {
+        /** Underlying AudioRecord session ID is active so service can attach hardware AEC/NS/AGC cleanly. */
+        fun onAudioSessionReady(audioSessionId: Int) = Unit
+
         /** First speech frame was detected (only engines with VAD report this). */
         fun onSpeechDetected()
 

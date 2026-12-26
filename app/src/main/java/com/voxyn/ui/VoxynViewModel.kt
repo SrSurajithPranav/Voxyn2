@@ -90,6 +90,9 @@ class VoxynViewModel(
     private val _enrolledProfiles = MutableStateFlow<List<SpeakerProfile>>(emptyList())
     val enrolledProfiles: StateFlow<List<SpeakerProfile>> = _enrolledProfiles.asStateFlow()
 
+    private val _legacyUpgradeNames = MutableStateFlow<List<String>>(emptyList())
+    val legacyUpgradeNames: StateFlow<List<String>> = _legacyUpgradeNames.asStateFlow()
+
     private val _enrollmentState = MutableStateFlow<VoiceEnrollmentState>(VoiceEnrollmentState.Idle)
     val enrollmentState: StateFlow<VoiceEnrollmentState> = _enrollmentState.asStateFlow()
 
@@ -171,6 +174,7 @@ class VoxynViewModel(
 
     fun refreshProfiles() {
         _enrolledProfiles.value = speakerRepo?.getAllProfiles() ?: emptyList()
+        _legacyUpgradeNames.value = speakerRepo?.getLegacyProfileNamesNeedingUpgrade() ?: emptyList()
     }
 
     fun startEnrollment(name: String, isOwner: Boolean) {

@@ -32,23 +32,40 @@ sealed class WakeDecision {
 
 object WakeModePolicy {
 
+    // Strong explicit greeting cues allowed to introduce wake targets.
     private val WAKE_CUES = setOf("hey", "hay", "hi", "ok", "okay", "hello", "he", "eh", "a", "hey,", "hi,")
 
     private val STRONG_WAKE_CUES = setOf("hey", "hay", "hi", "ok", "okay", "hello")
 
-    // Exact fast-path tokens known to represent "voxyn" across Vosk/Parakeet.
-    private val KNOWN_VOXYN_TOKENS = setOf(
+    private val OPTIONAL_FILLER_WORDS = setOf("um", "uh", "er", "ah", "oh")
+
+    // Dedicated/non-dictionary tokens unambiguously representing "voxyn".
+    private val STRICT_VOXYN_TOKENS = setOf(
         "voxyn", "voxin", "voxen", "voxon", "vaxin", "vaxon", "vauxin",
-        "walkson", "walksin", "walkin", "walks", "works", "worksin", "workin",
+        "walkson", "walksin", "worksin",
         "woxen", "woxin", "woxon", "woxyn",
         "foxyn", "foxin", "foxen", "foxon", "fauxin",
-        "boxyn", "boxin", "boxen", "boxon", "boxing",
-        "vaccine", "vixen", "voxel", "oxygen", "watson", "vox"
+        "boxyn", "boxin", "boxen", "boxon"
     )
 
-    // Real standalone Parakeet transcripts captured on device for "Hey VOXYN".
+    // Real English homophones emitted by Vosk/Parakeet when the user says "Hey VOXYN".
+    // These NEVER trigger standalone without a wake prefix at the start of the utterance
+    // and NEVER trigger wake+command inside arbitrary conversation.
+    private val AMBIGUOUS_HOMOPHONE_TOKENS = setOf(
+        "vaccine", "vixen", "oxygen", "boxing", "works", "walks", "walkin", "workin"
+    )
+
+    // Common English words that match phonetic distance-1 ("vksn") but are NOT VOXYN.
+    private val ORDINARY_FALSE_POSITIVE_WORDS = setOf(
+        "vaccine", "vaccines", "boxing", "oxygen", "watson", "voxel", "voxels", "vixen",
+        "works", "walks", "walk", "work", "walking", "working", "vox", "fox", "box",
+        "bison", "boston", "fix", "fixes", "mixin", "waxing", "wax", "waxes",
+        "taxing", "fixing", "mixing", "person", "foster", "western"
+    )
+
+    // Exact standalone Parakeet transcripts captured on device for "Hey VOXYN" (no trailing speech).
     private val STANDALONE_WAKE_TRANSCRIPTS = setOf(
-        "he walks in", "he walk in", "he works", "he works in", "he work in",
+        "he walks in", "he works", "he works in",
         "he box in", "he fox in", "he vox in", "he voxyn", "he walkson",
         "eh voxyn", "a voxyn", "hey works", "hey walkson"
     )
@@ -75,8 +92,9 @@ object WakeModePolicy {
 
     /**
      * Evaluates an utterance against the current [mode] and returns the next transition.
+     * Optional [confidence] (`0f..1f`) rejects low-confidence ambiguous homophone wakes.
      */
-    fun evaluate(mode: ListeningMode, rawUtterance: String): WakeDecision {
+    fun evaluate(mode: ListeningMode, rawUtterance: String, confidence: Float = 1.0f): WakeDecision {
         val cleaned = rawUtterance.trim()
         if (cleaned.isEmpty()) {
             return if (mode == ListeningMode.STANDBY) WakeDecision.IgnoreInStandby
@@ -93,24 +111,36 @@ object WakeModePolicy {
         return when (mode) {
             ListeningMode.STANDBY -> {
                 if (normalized in STANDALONE_WAKE_TRANSCRIPTS) {
-                    return WakeDecision.WakeOnly
+                    return if (confidence >= 0.45f) WakeDecision.WakeOnly else WakeDecision.IgnoreInStandby
                 }
 
-                // Check standalone "voxyn" (1 token) or "hey/hi/ok + <voxyn-like>" (1–2 tokens after cue)
-                if (tokens.size == 1 && isVoxynLike(tokens[0])) {
+                // Single-token standalone wake only for unambiguous Voxyn phonetic tokens.
+                if (tokens.size == 1 && isStrictVoxynTarget(tokens[0])) {
                     return WakeDecision.WakeOnly
                 }
 
                 val match = findWakeSpan(tokens) ?: return WakeDecision.IgnoreInStandby
-                val (cueIndex, endIndex, strongCue) = match
+                val (cueIndex, endIndex, strongCue, strictTarget) = match
 
-                // Weak cues ("he", "a", "eh") only wake when the whole utterance is just the wake phrase.
-                val remaining = tokens.drop(endIndex + 1).joinToString(" ").trim()
-                if (!strongCue && remaining.isNotEmpty()) {
+                // Ignore wake cues buried mid-sentence unless preceded only by a brief filler ("um hey voxyn").
+                val leadingOnlyFiller = (0 until cueIndex).all { tokens[it] in OPTIONAL_FILLER_WORDS }
+                if (!leadingOnlyFiller) {
                     return WakeDecision.IgnoreInStandby
                 }
-                if (cueIndex > 0 && !strongCue) {
+
+                val remaining = tokens.drop(endIndex + 1).joinToString(" ").trim()
+
+                // Weak cues ("he", "a", "eh") never trigger commands or non-initial phrases.
+                if (!strongCue && (remaining.isNotEmpty() || cueIndex > 0)) {
                     return WakeDecision.IgnoreInStandby
+                }
+
+                // Ambiguous homophones ("hey vaccine", "hey boxing") only wake when spoken cleanly alone.
+                if (!strictTarget) {
+                    if (!strongCue || cueIndex > 0 || remaining.isNotEmpty() || confidence < 0.45f) {
+                        return WakeDecision.IgnoreInStandby
+                    }
+                    return WakeDecision.WakeOnly
                 }
 
                 if (remaining.isBlank()) {
@@ -128,8 +158,8 @@ object WakeModePolicy {
                 }
                 // Strip optional repeated "hey voxyn <command>" prefix while already active.
                 val match = findWakeSpan(tokens)
-                if (match != null && match.first == 0 && match.third) {
-                    val remaining = tokens.drop(match.second + 1).joinToString(" ").trim()
+                if (match != null && match.cueIndex == 0 && match.strongCue && match.strictTarget) {
+                    val remaining = tokens.drop(match.endIndex + 1).joinToString(" ").trim()
                     return if (remaining.isBlank()) WakeDecision.WakeOnly
                     else if (isSleepPhrase(remaining)) WakeDecision.EnterStandby
                     else WakeDecision.ExecuteActive(remaining)
@@ -139,12 +169,17 @@ object WakeModePolicy {
         }
     }
 
+    private data class WakeSpanMatch(
+        val cueIndex: Int,
+        val endIndex: Int,
+        val strongCue: Boolean,
+        val strictTarget: Boolean
+    )
+
     /**
-     * Finds `<wakeCue> <voxynLike>` (where the target can be 1 or 2 merged tokens,
-     * e.g. "hey voxyn", "hey walkson", "hey walks in", "he works in").
-     * Returns Triple(cueIndex, lastMatchedTokenIndex, isStrongCue).
+     * Finds `<wakeCue> <voxynLike>` (1 or 2 merged tokens, e.g. "hey voxyn", "hey walks in").
      */
-    private fun findWakeSpan(tokens: List<String>): Triple<Int, Int, Boolean>? {
+    private fun findWakeSpan(tokens: List<String>): WakeSpanMatch? {
         for (i in 0 until tokens.size - 1) {
             val cue = tokens[i]
             if (cue !in WAKE_CUES) continue
@@ -153,33 +188,46 @@ object WakeModePolicy {
             // Try 2-token merged form first (e.g. "walks in", "vox in", "box on", "work sin")
             if (i + 2 < tokens.size) {
                 val pair = tokens[i + 1] + tokens[i + 2]
-                if (isVoxynLike(pair)) {
-                    return Triple(i, i + 2, isStrong)
+                if (isStrictVoxynTarget(pair)) {
+                    return WakeSpanMatch(i, i + 2, isStrong, strictTarget = true)
+                }
+                if (isHomophoneTarget(pair)) {
+                    return WakeSpanMatch(i, i + 2, isStrong, strictTarget = false)
                 }
             }
 
             // Try 1-token form (e.g. "voxyn", "walkson", "woxen", "foxon", "vaccine")
-            if (isVoxynLike(tokens[i + 1])) {
-                return Triple(i, i + 1, isStrong)
+            val single = tokens[i + 1]
+            if (isStrictVoxynTarget(single)) {
+                return WakeSpanMatch(i, i + 1, isStrong, strictTarget = true)
+            }
+            if (isHomophoneTarget(single)) {
+                return WakeSpanMatch(i, i + 1, isStrong, strictTarget = false)
             }
         }
         return null
     }
 
-    /**
-     * Phonetic fuzzy matcher for "voxyn" (v/w/f/b + short vowel + k/ks/x + optional s + n/m).
-     * Eliminates whack-a-mole hardcoding across Vosk, Parakeet, and Indian/US accents.
-     */
-    internal fun isVoxynLike(rawToken: String): Boolean {
+    private fun isHomophoneTarget(rawToken: String): Boolean {
         val token = rawToken.lowercase().filter { it.isLetter() }
-        if (token.length < 3 || token.length > 9) return false
-        if (token in KNOWN_VOXYN_TOKENS) return true
+        return token in AMBIGUOUS_HOMOPHONE_TOKENS
+    }
+
+    /**
+     * Unambiguous phonetic matcher for "voxyn" (excludes ordinary dictionary homophones).
+     */
+    internal fun isVoxynLike(rawToken: String): Boolean =
+        isStrictVoxynTarget(rawToken) || isHomophoneTarget(rawToken)
+
+    private fun isStrictVoxynTarget(rawToken: String): Boolean {
+        val token = rawToken.lowercase().filter { it.isLetter() }
+        if (token.length < 4 || token.length > 9) return false
+        if (token in STRICT_VOXYN_TOKENS) return true
+        if (token in ORDINARY_FALSE_POSITIVE_WORDS) return false
 
         val key = phoneticKey(token)
-        // Canonical key for "voxyn" is "vksn" (also matches "vks", "wksn" -> normalized to "vksn")
-        if (key == "vksn" || key == "vks" || key == "vksnm" || key == "vkn") return true
+        if (key == "vksn" || key == "vksnm" || key == "vkn") return true
 
-        // Allow edit distance 1 against canonical phonetic form for 4+ char words starting with v/w/f/b
         val first = token[0]
         if (first in setOf('v', 'w', 'f', 'b') && key.length in 3..5) {
             if (levenshtein(key, "vksn") <= 1) return true

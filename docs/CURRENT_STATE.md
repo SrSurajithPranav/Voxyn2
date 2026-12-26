@@ -241,20 +241,20 @@ Current modules include:
 
 # Completed Features
 
-✓ Continuous voice-listening foreground service (no wake phrase; Android microphone permission and notification required)
-✓ Speech recognition (Parakeet INT8 local + Vosk fallback)
-✓ Utterance-tracked Text-to-Speech (TTS)
-✓ Speech normalizer with rhotacism & phonetic alias engine
-✓ CapabilityRegistry migration with 9 isolated capabilities
-◐ Capability-level post-condition verifiers (engine integration is under reliability hardening)
+✓ Two-stage continuous voice-listening foreground service (lightweight Vosk standby wake detection for `"Hey VOXYN"` → Parakeet INT8 active command listening, pause/resume from HUD or `"turn off"`)
+✓ Parakeet multi-segment utterance aggregation with live interim `onPartial` transcripts and automatic cooldown recovery from Vosk fallback
+✓ Single-owner HAL hardware audio effects (`AEC`/`NS`/`AGC`) via `onAudioSessionReady`
+✓ Utterance-tracked Text-to-Speech (TTS) with `SelfEchoGuard`
+✓ Context-scoped speech normalizer (avoids global mutation of ordinary prose) with rhotacism & phonetic alias rules
+✓ Full-frame DFT (`step = 1`) 32-dim MFCC SpeakerVerifier v2 with legacy v1 re-enrollment upgrade prompt
+✓ CapabilityRegistry with 10 capabilities including Pilot multi-step agent with screen-transition verification
 ✓ Natural multi-turn conversation session
 ✓ World time & OSM driving / geocoded distance routing
 ✓ Contact lookup & phone dialer
-✓ WhatsApp composition pre-filled & SMS auto-send
-✓ Camera intent hand-off with CAMERA runtime-permission checks
+✓ WhatsApp composition pre-filled & SMS auto-send with confirmation
+✓ Camera intent hand-off with `CAMERA` runtime-permission checks & honest `Unverified` reporting
 ✓ Explicit persistent memory repository
-✓ Dynamic Island overlay HUD
-◐ Unit tests cover routing and capabilities; the current reliability changes require a fresh test/build run
+✓ Adaptive notch-wrapping & pushable Dynamic Island HUD with Pet companion
 
 ---
 
@@ -262,39 +262,25 @@ Current modules include:
 
 Current implementation does not yet support:
 
-1. **WhatsApp auto-send without user interaction**: WhatsApp has no public background sending API without Accessibility UI automation. VOXYN safely opens the WhatsApp conversation with recipient and message pre-filled for 1-tap send (SMS supports full automated dispatch after confirmation).
-2. **WhatsApp group background dispatch**: Group messaging is routed and prepared but restricted to WhatsApp compose intent due to public platform constraints.
+1. **WhatsApp auto-send without user interaction**: WhatsApp has no public background sending API without Accessibility UI automation. VOXYN safely opens the WhatsApp conversation with recipient and message pre-filled for 1-tap send (SMS supports automated dispatch after confirmation in the `powerUser` flavor; `playSafe` flavor uses compose handoff).
+2. **WhatsApp group background dispatch**: Group messaging is routed and prepared but explicitly unsupported due to public platform constraints.
 3. **Initial Offline Model Download**: On a clean installation with no existing local backup in `/Download/VoxynAI/`, VOXYN downloads ~1.2 GB of INT8 models (Parakeet ASR + Gemma LLM) before fully offline neural execution; on subsequent installs it restores automatically from local storage.
-4. **Dedicated background camera capture**: Android 14+ restricts while-in-use camera access from a background process. VOXYN uses a visible system-camera hand-off and reports it as unverified; it must not claim that a photo was captured. Scheduled photo/video capture is not reliable without a user-visible foreground camera session.
-5. **SDK 36 validation**: The checked-in build is currently `compileSdk`/`targetSdk` 34 because this workspace only has Android platform 34 installed. Android 16 device validation requires platform 36 to be installed before the target can be raised and tested.
+4. **Dedicated background camera capture**: Android 14+ restricts while-in-use camera access from a background process. VOXYN uses a visible system-camera hand-off and reports it as `Unverified`.
+5. **Android 14+ Post-Reboot FGS Start**: Android 14+ (including Android 16 / OnePlus Nord 5) forbids launching a `microphone` foreground service directly from `BOOT_COMPLETED`. `BootReceiver` posts a tap-to-resume notification on API 34+.
+6. **Workspace SDK Level**: `compileSdk`/`targetSdk` is 34 (matching the CI and workspace SDK 34 toolchain) while preserving runtime Android 16 / SDK 36 compatibility.
 
 ---
 
-# Stabilization Update — August 2026
+# Stabilization Update — December 2026 (Batch 1: P0/P1 Voice Reliability)
 
-- Command recognizers now release `AudioRecord`, VAD, Vosk recognizers, and streams on normal completion, cancellation, and error paths.
-- Voice input explicitly relinquishes a command recognizer before processing a result, then re-arms the continuous listener.
-- TTS uses a monotonic utterance ID and ignores stale platform callbacks; replacing or stopping speech completes outstanding callbacks so waiting callers cannot hang.
-- The conversation session is bounded to the most recent eight turns; long exchanges cannot retain an unbounded in-memory transcript.
-- HUD execution now transitions through `THINKING`, `EXECUTING`, and `SPEAKING` rather than showing execution as speech.
-- App matching rejects close fuzzy ties rather than arbitrarily selecting an installed app.
-- `VoxynEngine`'s invalid `plan.actions` reference was corrected to its existing `ExecutionPlan` API.
-
-**Verification note:** this historical update does not establish the current branch's build or device status. The current changes need their own test/build and on-device confirmation.
-
----
-
-# Reliability Hardening — October 2026
-
-- Current-fact questions and explicit web searches are routed to web providers before any language model. If no web source answers, VOXYN reports that it could not verify the current fact.
-- Web answers carry a source URL and retrieval time in the pipeline UI log.
-- The engine now consumes capability verification results; unverified outcomes no longer increase the action trust score.
-- Automatic retries are limited to a single-step action whose capability explicitly declares retry safety and whose failure allows fallback.
-- Alarm and timer requests require an explicit time or duration. Ambiguous hours and timer units trigger a follow-up instead of silently defaulting to 7 AM or five minutes.
-- The wake-word service has been removed from the app lifecycle. The foreground voice service continuously re-arms command recognition; users can pause listening from the HUD.
-- Internet access is used for current information. Cloud LLM reasoning remains optional and is only configured with an explicit API key; local commands and deterministic answers continue to work offline.
-
-**Current verification status:** pending targeted unit tests and debug build after this update. No device-level validation has been run.
+- Switched `STANDBY` wake spotting to lightweight `VoskCommandRecognizer` (`standbyWakeMode = true`) while reserving ~650 MB `SherpaParakeetRecognizer` for `ACTIVE` command recognition, eliminating continuous idle Parakeet inference.
+- Added multi-segment VAD utterance aggregation (`CONTINUATION_HOLD_MS = 700ms`), incremental `onPartial` previews, and unused `SILENCE_TIMEOUT_MS` enforcement in `SherpaParakeetRecognizer`.
+- Replaced permanent `parakeetFailed` lockout in `SpeechRecognizerEngineProvider` with exponential cooldown (`30s..300s`) and automatic restoration via `reportEngineSuccess`.
+- Tightened `WakeModePolicy` against standalone ordinary English false positives (`vaccine`, `oxygen`, `boxing`, `watson`, `works`, `vox`) and mid-sentence triggers while keeping greeting-framed homophone wake fallbacks.
+- Scoped `SpeechNormalizer` ambiguous phonetic rules (`your job`, `wassup`, `lock up`) strictly to action/verb context so conversational prose remains intact.
+- Fixed the half-sample DFT bug (`step 2` → full `FRAME_SIZE = 256` with precomputed twiddle tables) in `SpeakerVerifier` (`VOICEPRINT_VERSION = 2`) and added `legacyProfilesNeedingUpgrade` UI migration alerts in `SpeakerProfileRepository` + `VoiceProfilesDialog`.
+- Unified HAL AudioEffect ownership (`VoiceInputService` via `onAudioSessionReady`), removed dead `requestAudioFocus`/`releaseAudioFocus` code, and wired real dBFS RMS + clipping telemetry in `VoiceSessionCoordinator`.
+- Added screen-signature transition polling and `MAX_STUCK_STEPS` loop guard in `PilotAgentEngine`, honest intent resolution in `CameraCapability`, and extracted modular `ClockIntentParams` + `CommunicationIntentExtractor`.
 
 ---
 

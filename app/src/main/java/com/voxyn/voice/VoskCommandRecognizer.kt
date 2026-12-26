@@ -28,13 +28,15 @@ import org.vosk.Recognizer
  */
 class VoskCommandRecognizer(
     private val modelProvider: VoskModelProvider,
-    private val appCatalog: AppCatalog
+    private val appCatalog: AppCatalog,
+    private val standbyWakeMode: Boolean = false
 ) : SpeechRecognizerEngine {
 
     companion object {
         private const val SAMPLE_RATE           = 16000
         private const val SILENCE_TIMEOUT_MS    = 8_000L
         private const val ENDPOINT_SILENCE_MS   = 650L
+        private const val STANDBY_ENDPOINT_MS   = 500L
 
         private val COMMAND_WORDS = listOf(
             "open", "launch", "start", "stop", "turn", "on", "off", "enable", "disable",
@@ -113,19 +115,26 @@ class VoskCommandRecognizer(
     private var scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     @Volatile private var audioRecord: AudioRecord? = null
     private val audioRecordLock = Any()
-    private var echoCanceler: android.media.audiofx.AcousticEchoCanceler? = null
-    private var noiseSuppressor: android.media.audiofx.NoiseSuppressor? = null
 
     override fun start(listener: SpeechRecognizerEngine.Listener): Boolean {
         if (isRunning || audioRecord != null || job?.isCompleted == false) return false
-        val model = modelProvider.getModel()
-        if (model == null) {
-            VoxynLogger.e("ASR: Vosk fallback model unavailable", tag = "ASR")
+        if (!modelProvider.hasRecordAudioPermission()) {
+            VoxynLogger.e("ASR: RECORD_AUDIO permission missing for Vosk", tag = "ASR")
             return false
         }
         this.listener = listener
         isRunning = true
-        job = scope.launch { captureAndRecognize(model) }
+        job = scope.launch {
+            val model = modelProvider.getModel()
+            if (!isRunning || !isActive) return@launch
+            if (model == null) {
+                VoxynLogger.e("ASR: Vosk model unavailable", tag = "ASR")
+                this@VoskCommandRecognizer.listener?.onError("Vosk model unavailable")
+                isRunning = false
+                return@launch
+            }
+            captureAndRecognize(model)
+        }
         return true
     }
 
@@ -153,6 +162,7 @@ class VoskCommandRecognizer(
             return
         }
         audioRecord = record
+        listener?.onAudioSessionReady(record.audioSessionId)
 
         var recognizer: Recognizer? = null
         try {
@@ -233,7 +243,8 @@ class VoskCommandRecognizer(
                 }
             }
 
-            if (hadSpeech && now - lastSpeechTime >= ENDPOINT_SILENCE_MS) {
+            val endpointSilenceMs = if (standbyWakeMode) STANDBY_ENDPOINT_MS else ENDPOINT_SILENCE_MS
+            if (hadSpeech && now - lastSpeechTime >= endpointSilenceMs) {
                 val epText = runCatching {
                     JSONObject(activeRecognizer.result).optString("text", "").trim()
                 }.getOrDefault("")
@@ -316,20 +327,6 @@ class VoskCommandRecognizer(
             try { record.release() } catch (_: Exception) {}
             null
         } else {
-            runCatching {
-                if (android.media.audiofx.AcousticEchoCanceler.isAvailable()) {
-                    echoCanceler = android.media.audiofx.AcousticEchoCanceler.create(record.audioSessionId)?.apply {
-                        enabled = true
-                        VoxynLogger.i("AcousticEchoCanceler enabled on mic session", "ASR")
-                    }
-                }
-                if (android.media.audiofx.NoiseSuppressor.isAvailable()) {
-                    noiseSuppressor = android.media.audiofx.NoiseSuppressor.create(record.audioSessionId)?.apply {
-                        enabled = true
-                        VoxynLogger.i("NoiseSuppressor enabled on mic session", "ASR")
-                    }
-                }
-            }
             record
         }
     }.onFailure {
@@ -337,10 +334,6 @@ class VoskCommandRecognizer(
     }.getOrNull()
 
     private fun releaseAudioRecord(): Boolean = synchronized(audioRecordLock) {
-        try { echoCanceler?.release() } catch (_: Exception) {}
-        echoCanceler = null
-        try { noiseSuppressor?.release() } catch (_: Exception) {}
-        noiseSuppressor = null
         val record = audioRecord ?: return@synchronized true
         try {
             if (record.recordingState == AudioRecord.RECORDSTATE_RECORDING) record.stop()

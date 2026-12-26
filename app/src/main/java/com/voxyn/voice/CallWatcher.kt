@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.os.Build
-import android.telephony.PhoneStateListener
 import android.telephony.TelephonyCallback
 import android.telephony.TelephonyManager
 import androidx.annotation.RequiresApi
@@ -18,17 +17,8 @@ import java.util.concurrent.Executor
  * microphone whenever a phone call (cellular or VoIP) is active, and resume
  * it automatically when the call ends.
  *
- * Works on API 21+ using the legacy PhoneStateListener path and on API 31+
- * using the newer TelephonyCallback path.
- *
- * Inspiration: Friday Mobile CallWatcher.kt — unhooks mic on ringing / offhook,
- * re-arms on IDLE.
- *
- * Usage:
- *   val watcher = CallWatcher(context) { shouldPause -> ... }
- *   watcher.register()
- *   // later:
- *   watcher.unregister()
+ * Works on API 26–30 via legacy PhoneStateListener and on API 31+ (including Android 16 / Nord 5)
+ * via TelephonyCallback + Context.mainExecutor.
  */
 class CallWatcher(
     private val context: Context,
@@ -48,10 +38,12 @@ class CallWatcher(
     // ─── Legacy listener (API < 31) ───────────────────────────────────────────
 
     @Suppress("DEPRECATION")
-    private val legacyListener = object : PhoneStateListener() {
-        @Deprecated("Deprecated in API 31")
-        override fun onCallStateChanged(state: Int, phoneNumber: String?) {
-            handleTelephonyState(state)
+    private val legacyListener by lazy {
+        object : android.telephony.PhoneStateListener() {
+            @Deprecated("Deprecated in API 31")
+            override fun onCallStateChanged(state: Int, phoneNumber: String?) {
+                handleTelephonyState(state)
+            }
         }
     }
 
@@ -80,13 +72,15 @@ class CallWatcher(
         }
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                telephonyManager.registerTelephonyCallback(
-                    MainExecutor(context),
-                    modernCallback
-                )
+                val executor: Executor = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    context.mainExecutor
+                } else {
+                    MainExecutor
+                }
+                telephonyManager.registerTelephonyCallback(executor, modernCallback)
             } else {
                 @Suppress("DEPRECATION")
-                telephonyManager.listen(legacyListener, PhoneStateListener.LISTEN_CALL_STATE)
+                telephonyManager.listen(legacyListener, android.telephony.PhoneStateListener.LISTEN_CALL_STATE)
             }
             registered = true
             VoxynLogger.i("CallWatcher registered (API ${Build.VERSION.SDK_INT})", "CALLWATCHER")
@@ -103,7 +97,7 @@ class CallWatcher(
                 telephonyManager.unregisterTelephonyCallback(modernCallback)
             } else {
                 @Suppress("DEPRECATION")
-                telephonyManager.listen(legacyListener, PhoneStateListener.LISTEN_NONE)
+                telephonyManager.listen(legacyListener, android.telephony.PhoneStateListener.LISTEN_NONE)
             }
             VoxynLogger.i("CallWatcher unregistered", "CALLWATCHER")
         } catch (e: Exception) {
@@ -120,9 +114,6 @@ class CallWatcher(
             else -> false // CALL_STATE_IDLE
         }
 
-        // Also catch VoIP calls that don't go through TelephonyManager by
-        // checking AudioManager.mode — MODE_IN_CALL or MODE_IN_COMMUNICATION
-        // indicates an active voice session from any app.
         val voipActive = audioManager?.mode.let { mode ->
             mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_IN_COMMUNICATION
         }
@@ -141,8 +132,7 @@ class CallWatcher(
         onCallStateChanged(shouldPause)
     }
 
-    // Simple Executor that posts to the main looper — avoids requiring a Handler dependency.
-    private class MainExecutor(context: Context) : Executor {
+    private object MainExecutor : Executor {
         private val handler = android.os.Handler(android.os.Looper.getMainLooper())
         override fun execute(command: Runnable) { handler.post(command) }
     }

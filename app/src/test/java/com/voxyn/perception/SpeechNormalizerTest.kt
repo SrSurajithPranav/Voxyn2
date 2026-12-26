@@ -109,4 +109,15 @@ class SpeechNormalizerTest {
         assertEquals("turn on auto rotate", normalizer.normalize("turn on screen rotation"))
         assertEquals("turn on battery saver", normalizer.normalize("turn on power saver"))
     }
+
+    @Test
+    fun `contextual rules do not corrupt normal conversational prose`() {
+        assertEquals("i like your job", normalizer.normalize("I like your job"))
+        assertEquals("what can you do today", normalizer.normalize("what can you do today"))
+        assertEquals("lock up the house", normalizer.normalize("lock up the house"))
+        assertEquals("hey wassup bro", normalizer.normalize("hey wassup bro"))
+        assertEquals("instant coffee is ready", normalizer.normalize("instant coffee is ready"))
+        assertEquals("open WhatsApp", normalizer.normalize("open wassup"))
+        assertEquals("open X", normalizer.normalize("open twitter"))
+    }
 }

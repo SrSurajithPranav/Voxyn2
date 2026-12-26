@@ -2,8 +2,6 @@ package com.voxyn.security
 
 import android.content.Context
 import com.voxyn.utils.VoxynLogger
-import org.json.JSONArray
-import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 
@@ -24,12 +22,17 @@ class SpeakerProfileRepository(
     }
 
     private val profiles = CopyOnWriteArrayList<SpeakerProfile>()
+    private val legacyNames = CopyOnWriteArrayList<String>()
 
     init {
         loadProfiles()
     }
 
     fun getAllProfiles(): List<SpeakerProfile> = profiles.toList()
+
+    fun getLegacyProfileNamesNeedingUpgrade(): List<String> = legacyNames.toList()
+
+    fun hasLegacyProfilesNeedingUpgrade(): Boolean = legacyNames.isNotEmpty()
 
     fun getProfile(id: String): SpeakerProfile? = profiles.firstOrNull { it.id == id }
 
@@ -45,6 +48,7 @@ class SpeakerProfileRepository(
         }
         profiles.removeAll { it.id == profile.id }
         profiles.add(profile)
+        legacyNames.removeAll { it.equals(profile.name, ignoreCase = true) }
         saveProfiles()
         VoxynLogger.i("Speaker enrolled: \"${profile.name}\" (id=${profile.id}, isOwner=${profile.isOwner})", "SPEAKER")
         return true
@@ -100,6 +104,7 @@ class SpeakerProfileRepository(
     @Synchronized
     fun clearProfiles() {
         profiles.clear()
+        legacyNames.clear()
         saveProfiles()
         VoxynLogger.i("All speaker profiles cleared", "SPEAKER")
     }
@@ -115,31 +120,38 @@ class SpeakerProfileRepository(
         }
         try {
             val jsonStr = file.readText(Charsets.UTF_8)
-            val arr = JSONArray(jsonStr)
+            val arr = com.voxyn.utils.SimpleJson.parseArray(jsonStr) ?: return
             profiles.clear()
-            for (i in 0 until arr.length()) {
-                val obj = arr.getJSONObject(i)
-                val id = obj.getString("id")
-                val name = obj.getString("name")
-                val isOwner = obj.optBoolean("isOwner", false)
-                val enrolledAt = obj.optLong("enrolledAtMs", System.currentTimeMillis())
-                val pitch = obj.optDouble("pitch", 1.0).toFloat()
-                val speechRate = obj.optDouble("speechRate", 1.0).toFloat()
-                val timbre = obj.optString("timbre", if (pitch > 1.05f) "female" else "male")
-                val vpArr = obj.getJSONArray("voiceprint")
-                val voiceprint = FloatArray(vpArr.length()) { idx -> vpArr.getDouble(idx).toFloat() }
+            legacyNames.clear()
+            for (obj in arr) {
+                val id = obj["id"] as? String ?: continue
+                val name = obj["name"] as? String ?: continue
+                val isOwner = obj["isOwner"] as? Boolean ?: false
+                val enrolledAt = (obj["enrolledAtMs"] as? Number)?.toLong() ?: System.currentTimeMillis()
+                val pitch = (obj["pitch"] as? Number)?.toFloat() ?: 1.0f
+                val speechRate = (obj["speechRate"] as? Number)?.toFloat() ?: 1.0f
+                val timbre = (obj["timbre"] as? String) ?: if (pitch > 1.05f) "female" else "male"
+                val vpVersion = (obj["voiceprintVersion"] as? Number)?.toInt() ?: 1
+                if (vpVersion < SpeakerVerifier.VOICEPRINT_VERSION) {
+                    legacyNames.add(name)
+                    VoxynLogger.w("Speaker profile '$name' uses v$vpVersion format — flagged for quick re-enrollment to v${SpeakerVerifier.VOICEPRINT_VERSION}", "SPEAKER")
+                    continue
+                }
+                val vpList = obj["voiceprint"] as? List<*> ?: continue
+                val voiceprint = FloatArray(vpList.size) { idx -> (vpList[idx] as? Number)?.toFloat() ?: 0f }
                 if (voiceprint.size != SpeakerVerifier.EMBEDDING_DIM) {
-                    VoxynLogger.w("Ignoring legacy ${voiceprint.size}-dim profile '$name' (re-enroll for MFCC precision)", "SPEAKER")
+                    legacyNames.add(name)
+                    VoxynLogger.w("Legacy ${voiceprint.size}-dim profile '$name' flagged for re-enrollment", "SPEAKER")
                     continue
                 }
 
                 val samples = mutableListOf<FloatArray>()
-                val samplesJson = obj.optJSONArray("samples")
+                val samplesJson = obj["samples"] as? List<*>
                 if (samplesJson != null) {
-                    for (s in 0 until samplesJson.length()) {
-                        val sArr = samplesJson.getJSONArray(s)
-                        if (sArr.length() == SpeakerVerifier.EMBEDDING_DIM) {
-                            samples.add(FloatArray(sArr.length()) { idx -> sArr.getDouble(idx).toFloat() })
+                    for (rawSample in samplesJson) {
+                        val sList = rawSample as? List<*> ?: continue
+                        if (sList.size == SpeakerVerifier.EMBEDDING_DIM) {
+                            samples.add(FloatArray(sList.size) { idx -> (sList[idx] as? Number)?.toFloat() ?: 0f })
                         }
                     }
                 }
@@ -147,7 +159,7 @@ class SpeakerProfileRepository(
                     samples.add(voiceprint)
                 }
 
-                profiles.add(SpeakerProfile(id, name, isOwner, voiceprint, enrolledAt, pitch, speechRate, timbre, samples))
+                profiles.add(SpeakerProfile(id, name, isOwner, voiceprint, enrolledAt, pitch, speechRate, timbre, samples, vpVersion))
             }
             VoxynLogger.i("Loaded ${profiles.size} enrolled speaker profiles", "SPEAKER")
         } catch (e: Exception) {
@@ -157,31 +169,21 @@ class SpeakerProfileRepository(
 
     private fun saveProfiles() {
         try {
-            val arr = JSONArray()
-            for (p in profiles) {
-                val obj = JSONObject().apply {
-                    put("id", p.id)
-                    put("name", p.name)
-                    put("isOwner", p.isOwner)
-                    put("enrolledAtMs", p.enrolledAtMs)
-                    put("pitch", p.pitch.toDouble())
-                    put("speechRate", p.speechRate.toDouble())
-                    put("timbre", p.timbre)
-                    val vpArr = JSONArray()
-                    p.voiceprint.forEach { vpArr.put(it.toDouble()) }
-                    put("voiceprint", vpArr)
-
-                    val samplesArr = JSONArray()
-                    for (sample in p.sampleVoiceprints) {
-                        val sArr = JSONArray()
-                        sample.forEach { sArr.put(it.toDouble()) }
-                        samplesArr.put(sArr)
-                    }
-                    put("samples", samplesArr)
-                }
-                arr.put(obj)
+            val serialized = profiles.map { p ->
+                linkedMapOf(
+                    "id" to p.id,
+                    "name" to p.name,
+                    "isOwner" to p.isOwner,
+                    "enrolledAtMs" to p.enrolledAtMs,
+                    "pitch" to p.pitch.toDouble(),
+                    "speechRate" to p.speechRate.toDouble(),
+                    "timbre" to p.timbre,
+                    "voiceprintVersion" to p.voiceprintVersion,
+                    "voiceprint" to p.voiceprint.map { it.toDouble() },
+                    "samples" to p.sampleVoiceprints.map { sample -> sample.map { it.toDouble() } }
+                )
             }
-            getStorageFile().writeText(arr.toString(), Charsets.UTF_8)
+            getStorageFile().writeText(com.voxyn.utils.SimpleJson.stringify(serialized), Charsets.UTF_8)
         } catch (e: Exception) {
             VoxynLogger.e("Failed to save speaker profiles: ${e.message}", tag = "SPEAKER")
         }

@@ -560,45 +560,12 @@ class IntentRouter {
     }
 
     /** Parses a clock time from an alarm request or a short clarification reply. */
-    fun alarmTimeParams(input: String): Map<String, String>? {
-        val match = Regex(
-            "^(?:.*?\\b(?:at|for)\\s+)?(\\d{1,2})(?::(\\d{2}))?\\s*(a\\.?m\\.?|p\\.?m\\.?)?(?=\\s|$)",
-            RegexOption.IGNORE_CASE
-        ).find(input.trim()) ?: return null
-        val rawHour = match.groupValues[1].toIntOrNull() ?: return null
-        val minutes = match.groupValues[2].ifBlank { "0" }.toIntOrNull() ?: return null
-        val meridiem = match.groupValues[3].replace(".", "").lowercase()
-        if (minutes !in 0..59 || rawHour !in 0..23) return null
-        if (meridiem.isNotBlank() && rawHour !in 1..12) return null
-        if (meridiem.isBlank() && rawHour in 1..12) {
-            return mapOf(
-                "hour" to rawHour.toString(),
-                "minutes" to minutes.toString(),
-                "needs_clarification" to "AM or PM"
-            )
-        }
-        val hour = when (meridiem) {
-            "am" -> rawHour % 12
-            "pm" -> (rawHour % 12) + 12
-            else -> rawHour
-        }
-        return mapOf("hour" to hour.toString(), "minutes" to minutes.toString())
-    }
+    fun alarmTimeParams(input: String): Map<String, String>? =
+        ClockIntentParams.alarmTimeParams(input)
 
     /** Parses explicit timer durations and marks bare numbers for clarification. */
-    fun timerDurationParams(input: String): Map<String, String>? {
-        val match = Regex("(\\d+)\\s*(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h)?\\b", RegexOption.IGNORE_CASE)
-            .find(input.trim()) ?: return null
-        val amount = match.groupValues[1].toIntOrNull()?.takeIf { it > 0 } ?: return null
-        val unit = match.groupValues[2].lowercase()
-        if (unit.isBlank()) return mapOf("duration_amount" to amount.toString(), "needs_clarification" to "unit")
-        val multiplier = when {
-            unit.startsWith("h") -> 3600
-            unit.startsWith("m") -> 60
-            else -> 1
-        }
-        return mapOf("length_seconds" to (amount * multiplier).toString())
-    }
+    fun timerDurationParams(input: String): Map<String, String>? =
+        ClockIntentParams.timerDurationParams(input)
 
     @Suppress("UNUSED_PARAMETER")
     fun fallback(intent: IntentResult): IntentResult? = null
@@ -613,63 +580,12 @@ class IntentRouter {
     )
 
     companion object {
-        val COMMUNICATION_ACTIONS = setOf(
-            "SEND_MESSAGE", "SEND_WHATSAPP_MESSAGE", "MESSAGE_GROUP",
-            "CONTACT_LOOKUP", "SEND_UNSUPPORTED_CHANNEL"
-        )
+        val COMMUNICATION_ACTIONS = CommunicationIntentExtractor.COMMUNICATION_ACTIONS
 
-        /**
-         * Extracts communication params per matched pattern. Communication
-         * patterns do not share a uniform group layout, so extraction is done
-         * explicitly instead of via IntentDef.paramExtractors.
-         */
         fun communicationParams(
             action: String,
             match: MatchResult,
             patternIndex: Int
-        ): Map<String, String> = when (action) {
-            "MESSAGE_GROUP" -> mapOf(
-                "group" to (match.groupValues.getOrNull(1)?.trim()?.removePrefix("the ") ?: ""),
-                "message" to (match.groupValues.getOrNull(2)?.trim() ?: "")
-            )
-            "SEND_WHATSAPP_MESSAGE" -> when (patternIndex) {
-                5 -> mapOf(
-                    "channel" to "whatsapp",
-                    "message" to (match.groupValues.getOrNull(1)?.trim() ?: "")
-                )
-                else -> buildMap {
-                    put("channel", "whatsapp")
-                    (match.groupValues.getOrNull(1)?.trim() ?: "").takeIf { it.isNotEmpty() }?.let { put("recipient", it) }
-                    (match.groupValues.getOrNull(2)?.trim() ?: "").takeIf { it.isNotEmpty() }?.let { put("message", it) }
-                }
-            }
-            "SEND_MESSAGE" -> when {
-                // "(text|message) saying/that <body>" → body only, recipient unknown
-                match.groupValues.size == 2 && match.value.lowercase().let {
-                    it.startsWith("text saying") || it.startsWith("text that") ||
-                        it.startsWith("message saying") || it.startsWith("message that")
-                } -> mapOf("message" to (match.groupValues.getOrNull(1)?.trim() ?: ""))
-                // "send this to <recipient>" → recipient + screen-content marker
-                match.value.lowercase().startsWith("send this to ") -> mapOf(
-                    "channel" to "sms",
-                    "recipient" to (match.groupValues.getOrNull(1)?.trim() ?: ""),
-                    "message" to "<screen>"
-                )
-                else -> buildMap {
-                    put("channel", "sms")
-                    (match.groupValues.getOrNull(1)?.trim() ?: "").takeIf { it.isNotEmpty() }?.let { put("recipient", it) }
-                    (match.groupValues.getOrNull(2)?.trim() ?: "").takeIf { it.isNotEmpty() }?.let { put("message", it) }
-                }
-            }
-            "SEND_UNSUPPORTED_CHANNEL" -> mapOf(
-                "channel" to (match.groupValues.getOrNull(1)?.trim() ?: ""),
-                "recipient" to (match.groupValues.getOrNull(2)?.trim() ?: ""),
-                "message" to (match.groupValues.getOrNull(3)?.trim() ?: "")
-            )
-            "CONTACT_LOOKUP" -> mapOf(
-                "contact" to (match.groupValues.getOrNull(1)?.trim() ?: "")
-            )
-            else -> emptyMap()
-        }
+        ): Map<String, String> = CommunicationIntentExtractor.extract(action, match, patternIndex)
     }
 }

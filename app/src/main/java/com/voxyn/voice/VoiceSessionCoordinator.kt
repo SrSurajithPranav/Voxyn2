@@ -67,7 +67,8 @@ class VoiceSessionCoordinator(
         }
 
         currentState.set(SessionState.VERIFYING)
-        diagnostics.recordAudioQuality(audioDurationMs, 0f, false)
+        val (rmsDb, clipped) = measureAudioTelemetry(audioSamples)
+        diagnostics.recordAudioQuality(audioDurationMs, rmsDb, clipped)
         diagnostics.recordTranscript(final = transcript)
         VoxynLogger.i("Session [$sessionId]: State -> VERIFYING", "COORDINATOR")
 
@@ -98,5 +99,20 @@ class VoiceSessionCoordinator(
         diagnostics.recordEvent("Session $activeSessionId ended")
         VoxynLogger.i("Session [$activeSessionId]: State -> IDLE", "COORDINATOR")
         activeSessionId = ""
+    }
+
+    private fun measureAudioTelemetry(samples: ShortArray?): Pair<Float, Boolean> {
+        if (samples == null || samples.isEmpty()) return -90f to false
+        var sumSq = 0.0
+        var clippedCount = 0
+        for (s in samples) {
+            val norm = s.toDouble() / 32768.0
+            sumSq += norm * norm
+            if (kotlin.math.abs(s.toInt()) >= 32700) clippedCount++
+        }
+        val rms = kotlin.math.sqrt(sumSq / samples.size)
+        val db = if (rms > 1e-6) (20.0 * kotlin.math.log10(rms)).toFloat() else -90f
+        val clipped = clippedCount.toFloat() / samples.size > 0.05f
+        return db to clipped
     }
 }
