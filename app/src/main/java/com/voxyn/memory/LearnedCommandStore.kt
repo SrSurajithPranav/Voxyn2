@@ -1,6 +1,8 @@
 package com.voxyn.memory
 
+import com.voxyn.utils.SimpleJson
 import com.voxyn.utils.VoxynLogger
+import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -16,15 +18,22 @@ data class LearnedCommand(
 )
 
 /**
- * Pure, thread-safe in-memory cache of learned voice commands with bounded size.
+ * Thread-safe cache of learned voice commands with bounded LRU eviction and
+ * optional local file persistence (SimpleJson).
  * Only store mappings whose execution succeeded and passed verification.
  */
 class LearnedCommandStore(
     private val maxEntries: Int = DEFAULT_MAX_ENTRIES,
-    private val clockMs: () -> Long = System::currentTimeMillis
+    private val clockMs: () -> Long = System::currentTimeMillis,
+    private val storageFile: File? = null
 ) {
 
     private val entries = ConcurrentHashMap<String, LearnedCommand>()
+    private val ioLock = Any()
+
+    init {
+        loadFromDisk()
+    }
 
     fun learn(rawPhrase: String, action: String, params: Map<String, String> = emptyMap()) {
         val key = normalizePhrase(rawPhrase)
@@ -37,6 +46,7 @@ class LearnedCommandStore(
                 hitCount = existing.hitCount + 1,
                 lastUsedEpochMs = now
             )
+            persistToDisk()
             return
         }
 
@@ -52,6 +62,7 @@ class LearnedCommandStore(
             lastUsedEpochMs = now
         )
         VoxynLogger.i("Learned command '$key' -> $action", TAG)
+        persistToDisk()
     }
 
     fun lookup(rawPhrase: String): LearnedCommand? {
@@ -66,8 +77,11 @@ class LearnedCommandStore(
         return updated
     }
 
-    fun forget(rawPhrase: String): Boolean =
-        entries.remove(normalizePhrase(rawPhrase)) != null
+    fun forget(rawPhrase: String): Boolean {
+        val removed = entries.remove(normalizePhrase(rawPhrase)) != null
+        if (removed) persistToDisk()
+        return removed
+    }
 
     fun all(): List<LearnedCommand> =
         entries.values.sortedByDescending { it.lastUsedEpochMs }
@@ -76,11 +90,70 @@ class LearnedCommandStore(
 
     fun clear() {
         entries.clear()
+        persistToDisk()
     }
 
     private fun evictLeastRecentlyUsed() {
         val oldestKey = entries.values.minByOrNull { it.lastUsedEpochMs }?.normalizedPhrase ?: return
         entries.remove(oldestKey)
+    }
+
+    private fun loadFromDisk() {
+        val file = storageFile ?: return
+        if (!file.exists()) return
+        synchronized(ioLock) {
+            runCatching {
+                val raw = file.readText()
+                if (raw.isBlank()) return
+                val list = SimpleJson.parse(raw) as? List<*> ?: return
+                val loaded = mutableListOf<LearnedCommand>()
+                for (item in list) {
+                    val map = item as? Map<*, *> ?: continue
+                    val phrase = map["phrase"]?.toString()?.let(::normalizePhrase).orEmpty()
+                    val action = map["action"]?.toString()?.trim().orEmpty()
+                    if (phrase.isBlank() || action.isBlank()) continue
+                    val rawParams = map["params"] as? Map<*, *>
+                    val params = buildMap {
+                        rawParams?.forEach { (k, v) ->
+                            val pk = k?.toString().orEmpty()
+                            if (pk.isNotEmpty() && v != null) put(pk, v.toString())
+                        }
+                    }
+                    val hitCount = (map["hitCount"] as? Number)?.toInt()?.coerceAtLeast(1) ?: 1
+                    val lastUsed = (map["lastUsedEpochMs"] as? Number)?.toLong() ?: clockMs()
+                    loaded.add(LearnedCommand(phrase, action, params, hitCount, lastUsed))
+                }
+                loaded.sortedByDescending { it.lastUsedEpochMs }
+                    .take(maxEntries)
+                    .forEach { entries[it.normalizedPhrase] = it }
+            }.onFailure {
+                VoxynLogger.w("Could not load learned commands: ${it.message}", TAG)
+            }
+        }
+    }
+
+    private fun persistToDisk() {
+        val file = storageFile ?: return
+        synchronized(ioLock) {
+            runCatching {
+                file.parentFile?.mkdirs()
+                val snapshot = entries.values
+                    .sortedByDescending { it.lastUsedEpochMs }
+                    .take(maxEntries)
+                    .map { cmd ->
+                        mapOf(
+                            "phrase" to cmd.normalizedPhrase,
+                            "action" to cmd.action,
+                            "params" to cmd.params,
+                            "hitCount" to cmd.hitCount,
+                            "lastUsedEpochMs" to cmd.lastUsedEpochMs
+                        )
+                    }
+                file.writeText(SimpleJson.stringify(snapshot))
+            }.onFailure {
+                VoxynLogger.w("Could not persist learned commands: ${it.message}", TAG)
+            }
+        }
     }
 
     companion object {

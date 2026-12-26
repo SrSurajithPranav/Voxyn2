@@ -60,7 +60,11 @@ fun MainScreen(
     var showVoiceSelectorDialog by remember { mutableStateOf(false) }
     var showOnboardingDialog by remember { mutableStateOf(false) }
     var showApiKeysDialog by remember { mutableStateOf(false) }
+    var showMemoryPrivacyDialog by remember { mutableStateOf(false) }
     val savedApiKeys by viewModel.savedApiKeys.collectAsState()
+    val memoryNotes by viewModel.memoryNotes.collectAsState()
+    val autoMemoryEnabled by viewModel.autoMemoryEnabled.collectAsState()
+    val learnedCommands by viewModel.learnedCommands.collectAsState()
     val activeVoiceOption by viewModel.activeVoiceOption.collectAsState()
     var selectedVoice by remember { mutableStateOf(viewModel.currentVoice) }
 
@@ -163,6 +167,19 @@ fun MainScreen(
                     val keyLabel = if (configuredCount == 0) "AI Keys (BYOK)" else "AI Keys ($configuredCount saved)"
                     Text(keyLabel, color = Color(0xFFCE93D8), fontSize = 11.sp, maxLines = 1)
                 }
+                OutlinedButton(
+                    onClick = {
+                        viewModel.refreshMemoryPrivacy()
+                        showMemoryPrivacyDialog = true
+                    },
+                    modifier = Modifier.weight(0.95f),
+                    border = BorderStroke(1.dp, Color(0x28FFFFFF)),
+                    colors = ButtonDefaults.outlinedButtonColors(containerColor = VoxynSurface),
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                ) {
+                    Text("Memory", color = Color(0xFF80CBC4), fontSize = 11.sp, maxLines = 1)
+                }
             }
 
             LocalAiPanel(
@@ -200,6 +217,20 @@ fun MainScreen(
                 onSaveKey = { providerId, key -> viewModel.saveApiKey(providerId, key) },
                 onClearKey = { providerId -> viewModel.clearApiKey(providerId) },
                 onDismiss = { showApiKeysDialog = false }
+            )
+        }
+
+        if (showMemoryPrivacyDialog) {
+            MemoryPrivacyDialog(
+                notes = memoryNotes,
+                autoMemoryEnabled = autoMemoryEnabled,
+                learnedCommands = learnedCommands,
+                onToggleAutoMemory = { viewModel.toggleAutoMemory(it) },
+                onDeleteNote = { viewModel.deleteMemoryNote(it) },
+                onClearNotes = { viewModel.clearAllMemoryNotes() },
+                onForgetCommand = { viewModel.forgetLearnedCommand(it) },
+                onClearCommands = { viewModel.clearAllLearnedCommands() },
+                onDismiss = { showMemoryPrivacyDialog = false }
             )
         }
 

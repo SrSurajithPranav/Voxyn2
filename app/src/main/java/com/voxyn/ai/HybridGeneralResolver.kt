@@ -9,6 +9,8 @@ import com.voxyn.web.WeatherDay
 import com.voxyn.web.WeatherProvider
 import com.voxyn.web.WebSearchProvider
 import com.voxyn.web.WikipediaSearchProvider
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -184,17 +186,34 @@ class HybridGeneralResolver(
     }
 
     /** Current facts and explicit web searches must never be answered from model memory. */
-    private suspend fun webAnswer(query: String): GeneralQueryResult? {
-        val result = runCatching { duckDuckGo.search(query) }.getOrNull()
-            ?: runCatching { wikipedia.search(query) }.getOrNull()
-            ?: return null
-        return GeneralQueryResult(
-            text = result.text,
-            source = result.source,
+    private suspend fun webAnswer(query: String): GeneralQueryResult? = coroutineScope {
+        val ddgJob = async { withTimeoutOrNull(8_000L) { runCatching { duckDuckGo.search(query) }.getOrNull() } }
+        val wikiJob = async { withTimeoutOrNull(8_000L) { runCatching { wikipedia.search(query) }.getOrNull() } }
+        val ddg = ddgJob.await()
+        val wiki = wikiJob.await()
+        val primary = ddg ?: wiki ?: return@coroutineScope null
+        val secondary = if (ddg != null && wiki != null && !wiki.text.equals(ddg.text, ignoreCase = true)) wiki else null
+
+        val combinedText = if (secondary != null && ddg!!.text.length < 280) {
+            "${ddg.text.trimEnd('.')} (Wikipedia: ${secondary.text.take(180).trimEnd('.')}.)"
+        } else {
+            primary.text
+        }
+        val params = buildMap {
+            put("kind", "current_information")
+            put("query", query)
+            if (secondary != null) {
+                put("secondary_source", secondary.source)
+                secondary.sourceUrl?.let { put("secondary_url", it) }
+            }
+        }
+        GeneralQueryResult(
+            text = combinedText,
+            source = primary.source,
             route = IntelligenceRoute.WEB,
-            params = mapOf("kind" to "current_information", "query" to query),
-            sourceUrl = result.sourceUrl,
-            retrievedAtEpochMs = result.retrievedAtEpochMs
+            params = params,
+            sourceUrl = primary.sourceUrl,
+            retrievedAtEpochMs = primary.retrievedAtEpochMs
         )
     }
 
@@ -221,14 +240,9 @@ class HybridGeneralResolver(
             }
         }
 
-        val wiki = runCatching { wikipedia.search(q) }.getOrNull()
-        if (wiki != null) {
-            return GeneralQueryResult(wiki.text, wiki.source, IntelligenceRoute.WEB, mapOf("kind" to "chat"), wiki.sourceUrl, wiki.retrievedAtEpochMs)
-        }
-
-        val ddg = runCatching { duckDuckGo.search(q) }.getOrNull()
-        if (ddg != null) {
-            return GeneralQueryResult(ddg.text, ddg.source, IntelligenceRoute.WEB, mapOf("kind" to "chat"), ddg.sourceUrl, ddg.retrievedAtEpochMs)
+        val webSynthesized = webAnswer(q)
+        if (webSynthesized != null) {
+            return webSynthesized.copy(params = webSynthesized.params + ("kind" to "chat"))
         }
 
         val cloudProvider = cloud

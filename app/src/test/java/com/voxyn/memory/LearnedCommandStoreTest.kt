@@ -47,4 +47,28 @@ class LearnedCommandStoreTest {
         assertTrue(store.forget("play music"))
         assertNull(store.lookup("play music"))
     }
+
+    @Test
+    fun `persisted store reloads learned commands across instances`() {
+        val tempFile = java.io.File.createTempFile("learned_cmd_test", ".json").apply { deleteOnExit() }
+        val first = LearnedCommandStore(storageFile = tempFile)
+        first.learn("dim the screen", "BRIGHTNESS_DOWN", mapOf("step" to "50"))
+        first.learn("battery level", "BATTERY_STATUS")
+
+        val reloaded = LearnedCommandStore(storageFile = tempFile)
+        assertEquals(2, reloaded.size())
+        val hit = reloaded.lookup("dim the screen")
+        assertNotNull(hit)
+        assertEquals("BRIGHTNESS_DOWN", hit?.action)
+        assertEquals("50", hit?.params?.get("step"))
+
+        assertTrue(reloaded.forget("battery level"))
+        val third = LearnedCommandStore(storageFile = tempFile)
+        assertEquals(1, third.size())
+        assertNull(third.lookup("battery level"))
+
+        third.clear()
+        val fourth = LearnedCommandStore(storageFile = tempFile)
+        assertEquals(0, fourth.size())
+    }
 }

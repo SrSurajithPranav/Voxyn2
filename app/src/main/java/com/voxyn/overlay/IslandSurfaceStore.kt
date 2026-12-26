@@ -24,6 +24,9 @@ data class IslandSurfaceState(
     val verifiedTranscript: String? = null,
     val recentAction: String? = null,
     val verificationOutcome: String? = null,
+    val lastSourceTitle: String? = null,
+    val lastSourceUrl: String? = null,
+    val lastRetrievedAtMs: Long? = null,
     val pendingApproval: IslandApprovalRequest? = null,
     val transcriptionUnavailable: Boolean = false,
     val batteryPercent: Int? = null,
@@ -147,6 +150,18 @@ class IslandSurfaceStore(
                 pendingApproval = request,
                 voiceState = if (request != null) IslandState.CONFIRMATION else current.voiceState,
                 label = request?.title ?: current.label
+            )
+        }
+        return true
+    }
+
+    @Synchronized
+    fun setAnswerProvenance(sourceTitle: String?, sourceUrl: String?, retrievedAtMs: Long?): Boolean {
+        _state.update {
+            it.copy(
+                lastSourceTitle = sourceTitle,
+                lastSourceUrl = sourceUrl,
+                lastRetrievedAtMs = retrievedAtMs
             )
         }
         return true

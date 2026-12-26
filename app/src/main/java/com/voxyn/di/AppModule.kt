@@ -96,7 +96,11 @@ val appModule = module {
         )
     }
     single { MemoryRepository(androidContext()) }
-    single { com.voxyn.memory.LearnedCommandStore() }
+    single {
+        com.voxyn.memory.LearnedCommandStore(
+            storageFile = java.io.File(androidContext().filesDir, "voxyn_learned_commands.json")
+        )
+    }
     single { ContextEngine(androidContext()) }
 
     // ─── Security & Speaker Verification ─────────────────────────────────────────
@@ -267,7 +271,13 @@ val appModule = module {
                 ?: BuildConfig.CLAUDE_API_KEY.takeIf { it.isNotBlank() })?.let { ClaudeIntentResolver(it) },
             modeEngine     = get(),
             contactResolver = get(),
-            islandSurfaceStore = get()
+            islandSurfaceStore = get(),
+            learnedCommands = get(),
+            contextEngine = get(),
+            todoRepository = get(),
+            activityRepository = get(),
+            weatherProvider = get(),
+            newsProvider = get()
         )
     }
 
@@ -281,7 +291,9 @@ val appModule = module {
             diagnostics = get(),
             speakerRepo = get(),
             enrollmentManager = get(),
-            secureKeyStore = get()
+            secureKeyStore = get(),
+            memoryRepository = get(),
+            learnedCommandStore = get()
         )
     }
 }

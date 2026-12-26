@@ -49,7 +49,9 @@ class VoxynViewModel(
     private val diagnostics: VoiceDiagnosticsManager? = null,
     private val speakerRepo: SpeakerProfileRepository? = null,
     private val enrollmentManager: VoiceEnrollmentManager? = null,
-    private val secureKeyStore: com.voxyn.security.SecureKeyStore? = null
+    private val secureKeyStore: com.voxyn.security.SecureKeyStore? = null,
+    private val memoryRepository: com.voxyn.memory.MemoryRepository? = null,
+    private val learnedCommandStore: com.voxyn.memory.LearnedCommandStore? = null
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(VoxynUiState())
@@ -95,6 +97,57 @@ class VoxynViewModel(
 
     private val _enrollmentState = MutableStateFlow<VoiceEnrollmentState>(VoiceEnrollmentState.Idle)
     val enrollmentState: StateFlow<VoiceEnrollmentState> = _enrollmentState.asStateFlow()
+
+    private val _memoryNotes = MutableStateFlow<List<String>>(emptyList())
+    val memoryNotes: StateFlow<List<String>> = _memoryNotes.asStateFlow()
+
+    private val _autoMemoryEnabled = MutableStateFlow(true)
+    val autoMemoryEnabled: StateFlow<Boolean> = _autoMemoryEnabled.asStateFlow()
+
+    private val _learnedCommands = MutableStateFlow<List<com.voxyn.memory.LearnedCommand>>(emptyList())
+    val learnedCommands: StateFlow<List<com.voxyn.memory.LearnedCommand>> = _learnedCommands.asStateFlow()
+
+    fun refreshMemoryPrivacy() {
+        _learnedCommands.value = learnedCommandStore?.all() ?: emptyList()
+        val repo = memoryRepository ?: return
+        viewModelScope.launch {
+            _memoryNotes.value = repo.notesList()
+            _autoMemoryEnabled.value = repo.isAutoMemoryEnabled()
+        }
+    }
+
+    fun toggleAutoMemory(enabled: Boolean) {
+        _autoMemoryEnabled.value = enabled
+        val repo = memoryRepository ?: return
+        viewModelScope.launch { repo.setAutoMemoryEnabled(enabled) }
+    }
+
+    fun deleteMemoryNote(index: Int) {
+        val repo = memoryRepository ?: return
+        viewModelScope.launch {
+            if (repo.deleteNoteAt(index)) {
+                _memoryNotes.value = repo.notesList()
+            }
+        }
+    }
+
+    fun clearAllMemoryNotes() {
+        val repo = memoryRepository ?: return
+        viewModelScope.launch {
+            repo.forgetAllNotes()
+            _memoryNotes.value = emptyList()
+        }
+    }
+
+    fun forgetLearnedCommand(phrase: String) {
+        learnedCommandStore?.forget(phrase)
+        _learnedCommands.value = learnedCommandStore?.all() ?: emptyList()
+    }
+
+    fun clearAllLearnedCommands() {
+        learnedCommandStore?.clear()
+        _learnedCommands.value = emptyList()
+    }
 
     val asrState: StateFlow<AsrDownloadState> = parakeetModelManager.downloadState
 

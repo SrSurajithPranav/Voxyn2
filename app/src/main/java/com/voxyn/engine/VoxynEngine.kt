@@ -81,13 +81,20 @@ class VoxynEngine(
     private val modeEngine     : ModeEngine? = null,
     private val contactResolver: ContactResolver,
     private val islandSurfaceStore: IslandSurfaceStore? = null,
-    private val phaseTimeoutMs : Long = 10_000L
+    private val phaseTimeoutMs : Long = 10_000L,
+    private val learnedCommands: com.voxyn.memory.LearnedCommandStore? = null,
+    private val contextEngine: com.voxyn.perception.ContextEngine? = null,
+    private val todoRepository: com.voxyn.overlay.IslandTodoRepository? = null,
+    private val activityRepository: com.voxyn.overlay.IslandActivityRepository? = null,
+    private val weatherProvider: com.voxyn.web.WeatherProvider? = null,
+    private val newsProvider: com.voxyn.web.NewsSearchProvider? = null
 ) {
     private val _events = MutableSharedFlow<PipelineEvent>(extraBufferCapacity = 64)
     val events: SharedFlow<PipelineEvent> = _events
 
     private var activeJob    : Job? = null
     private var pendingInput : String? = null
+    @Volatile private var lastPerceivedInput : String? = null
     private var pendingIntent : IntentResult? = null
     private var pendingConfirmationExpiresAtMs : Long = 0L
     private var pendingClarification : ContactClarificationState? = null
@@ -121,6 +128,7 @@ class VoxynEngine(
         islandSurfaceStore?.beginPipeline(gen)
         activeJob?.cancel()
         pendingInput = null
+        lastPerceivedInput = null
         pendingIntent = null
         pendingConfirmationExpiresAtMs = 0L
         pendingClarification = null
@@ -169,6 +177,7 @@ class VoxynEngine(
         setOverlay("PROCESSING")
 
         val perceived = phase(PipelinePhase.PERCEPTION) { perceive(raw) } ?: return
+        lastPerceivedInput = perceived
         setOverlay("THINKING")
 
         // ─── Pending conversational flows (confirmation / clarification / draft) ─
@@ -195,9 +204,21 @@ class VoxynEngine(
             return
         }
 
+        if (isBriefingRequest(perceived)) {
+            handleMorningBriefing()
+            return
+        }
+        if (isDeadlineQuery(perceived)) {
+            handleDeadlineQuery()
+            return
+        }
+
         // Hybrid routing: memory / current information / web / knowledge first.
         val route = requestRouter.route(perceived)
         VoxynLogger.i("[ROUTER] ${route.type} confidence=${route.confidence}", "ROUTER")
+        if (route.type !in setOf(RouteType.MEMORY_SAVE, RouteType.MEMORY_FORGET, RouteType.MEMORY_RECALL)) {
+            extractContextualMemoriesIfEnabled(perceived)
+        }
         when (route.type) {
             RouteType.MEMORY_SAVE -> { handleMemorySave(route); return }
             RouteType.MEMORY_RECALL -> { handleMemoryRecall(route); return }
@@ -219,12 +240,16 @@ class VoxynEngine(
         if (handleConversational(intent, perceived)) return
 
         if (intent.action == "UNKNOWN") {
+            val enrichedContext = buildEnrichedContext()
             // Hybrid general intelligence: local LLM → web → cloud, then the
             // optional cloud intent parser, then a graceful unknown response.
             val general = runCatching {
-                withTimeout(60_000L) { generalQuery.resolve(perceived, conversationSession.getContext()) }
+                withTimeout(60_000L) { generalQuery.resolve(perceived, enrichedContext) }
             }.getOrNull()
             if (general != null) {
+                if (general.sourceUrl != null || general.route == com.voxyn.ai.IntelligenceRoute.WEB) {
+                    islandSurfaceStore?.setAnswerProvenance(general.source, general.sourceUrl, general.retrievedAtEpochMs)
+                }
                 completeConversational("GENERAL", general.text, general.params)
                 return
             }
@@ -234,8 +259,7 @@ class VoxynEngine(
                 setOverlay("THINKING", "Thinking...")
                 acknowledge()
                 val result: ClaudeResult? = try {
-                    val contextPrompt = conversationSession.getContext().ifEmpty { "No prior conversation." }
-                    withTimeout(12_000L) { claudeResolver.resolve("$perceived\n\nConversation context:\n$contextPrompt") }
+                    withTimeout(12_000L) { claudeResolver.resolve("$perceived\n\nConversation context:\n$enrichedContext") }
                 } catch (e: Exception) {
                     VoxynLogger.e("Claude error: ${e.message}", tag = "ENGINE"); null
                 }
@@ -980,11 +1004,12 @@ class VoxynEngine(
         val query = route.params["query"] ?: perceived
         setOverlay("THINKING", "Thinking...")
         VoxynLogger.i("[AI] General query: \"$query\" (${route.type})", "AI")
+        val enrichedContext = buildEnrichedContext()
         val result = runCatching {
             withTimeout(60_000L) {
                 generalQuery.resolve(
                     query = query,
-                    conversationContext = conversationSession.getContext(),
+                    conversationContext = enrichedContext,
                     forceWeb = route.type == RouteType.WEB_REQUIRED || route.type == RouteType.CURRENT_INFORMATION
                 )
             }
@@ -995,7 +1020,8 @@ class VoxynEngine(
                 put("source", result.source)
                 put("retrieved_at", result.retrievedAtEpochMs.toString())
             }
-            if (result.route == com.voxyn.ai.IntelligenceRoute.WEB) {
+            if (result.sourceUrl != null || result.route == com.voxyn.ai.IntelligenceRoute.WEB) {
+                islandSurfaceStore?.setAnswerProvenance(result.source, result.sourceUrl, result.retrievedAtEpochMs)
                 emit(PipelineEvent.AnswerProvenance(result.source, result.sourceUrl, result.retrievedAtEpochMs))
             }
             completeConversational(route.type.name, result.text, params)
@@ -1005,6 +1031,97 @@ class VoxynEngine(
             } else localKnowledge.cantFind()
             completeConversational(route.type.name, fallback)
         }
+    }
+
+    private suspend fun extractContextualMemoriesIfEnabled(perceived: String) {
+        runCatching {
+            if (!memory.isAutoMemoryEnabled()) return
+            val extracted = com.voxyn.memory.ContextualMemoryExtractor.extract(perceived)
+            for (item in extracted) {
+                memory.saveNote(item.note)
+            }
+        }
+    }
+
+    private suspend fun buildEnrichedContext(): String {
+        val base = conversationSession.getContext()
+        val deviceCtx = runCatching { contextEngine?.getContextSummary() }.getOrNull()?.takeIf { it.isNotBlank() && it != "No active context" }
+        val notes = runCatching { memory.notesList().takeLast(6) }.getOrDefault(emptyList())
+        val prefs = runCatching { memory.getAllPreferences() }.getOrDefault(emptyMap())
+        return buildString {
+            if (base.isNotBlank()) appendLine(base)
+            if (deviceCtx != null) appendLine("Device context: $deviceCtx")
+            if (notes.isNotEmpty()) appendLine("Known user facts: ${notes.joinToString("; ")}")
+            if (prefs.isNotEmpty()) {
+                val prefText = prefs.entries.take(5).joinToString(", ") { "${it.key}=${it.value}" }
+                appendLine("User preferences: $prefText")
+            }
+        }.trim()
+    }
+
+    private fun isBriefingRequest(perceived: String): Boolean {
+        val q = perceived.trim().lowercase().trimEnd('.', '!', '?')
+        return q in setOf(
+            "morning briefing", "daily briefing", "afternoon briefing", "evening briefing",
+            "give me my briefing", "give me my morning briefing", "what is my briefing",
+            "what's my briefing", "brief me"
+        ) || Regex("^give me(?: a| my)? (?:morning |daily |evening )?briefing$").matches(q)
+    }
+
+    private fun isDeadlineQuery(perceived: String): Boolean {
+        val q = perceived.trim().lowercase().trimEnd('.', '!', '?')
+        return q.contains("deadline") || q.contains("deadlines") || q.contains("study schedule")
+    }
+
+    private suspend fun handleMorningBriefing() {
+        setOverlay("THINKING", "Preparing briefing...")
+        val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        val notes = runCatching { memory.notesList() }.getOrDefault(emptyList())
+        val todos = todoRepository?.items?.value?.filter { !it.completed } ?: emptyList()
+        val activities = activityRepository?.activities?.value ?: emptyList()
+        val nextReminder = activities.minByOrNull { it.dueAtMillis }?.title
+
+        val city = runCatching { memory.getPreference("city") }.getOrNull()
+            ?: notes.firstNotNullOfOrNull { note ->
+                Regex("(?:lives in|from) ([A-Za-z\\s]{2,30})", RegexOption.IGNORE_CASE)
+                    .find(note)?.groupValues?.get(1)?.trim()
+            }
+        val weatherSummary = if (!city.isNullOrBlank() && weatherProvider != null) {
+            withTimeoutOrNull(2_500L) {
+                runCatching { weatherProvider.forecast(city, 0)?.text }.getOrNull()
+            }
+        } else null
+        val topHeadline = if (newsProvider != null) {
+            withTimeoutOrNull(2_500L) {
+                runCatching { newsProvider.search("top headlines")?.text?.substringBefore('.') }.getOrNull()
+            }
+        } else null
+
+        val deadlines = (notes + todos.map { it.title }).mapNotNull {
+            com.voxyn.proactive.StudyScheduleHelper.parseDeadline(it)
+        }
+        val deadlineLine = com.voxyn.proactive.StudyScheduleHelper.formatBriefingLine(deadlines)
+
+        val briefing = com.voxyn.proactive.MorningBriefingBuilder.build(
+            com.voxyn.proactive.BriefingContext(
+                hourOfDay = hour,
+                weatherSummary = weatherSummary,
+                openTodoCount = todos.size,
+                nextReminderTitle = nextReminder,
+                topHeadline = topHeadline
+            )
+        )
+        val finalSpeech = if (deadlineLine != null) "${briefing.spokenText} $deadlineLine" else briefing.spokenText
+        completeConversational("MORNING_BRIEFING", finalSpeech)
+    }
+
+    private suspend fun handleDeadlineQuery() {
+        val notes = runCatching { memory.notesList() }.getOrDefault(emptyList())
+        val todos = todoRepository?.items?.value?.filter { !it.completed }?.map { it.title } ?: emptyList()
+        val deadlines = (notes + todos).mapNotNull { com.voxyn.proactive.StudyScheduleHelper.parseDeadline(it) }
+        val line = com.voxyn.proactive.StudyScheduleHelper.formatBriefingLine(deadlines)
+            ?: "You have no saved study deadlines right now, Sir."
+        completeConversational("STUDY_DEADLINES", line)
     }
 
     private fun completeConversational(action: String, speech: String, params: Map<String, String> = emptyMap()) {
@@ -1057,8 +1174,17 @@ class VoxynEngine(
         return true
     }
 
-    private fun resolveIntent(perceived: String): PhaseResult<IntentResult> =
-        PhaseResult.Success(intentRouter.route(perceived))
+    private fun resolveIntent(perceived: String): PhaseResult<IntentResult> {
+        val routed = intentRouter.route(perceived)
+        if (routed.action != "UNKNOWN") return PhaseResult.Success(routed)
+        val cached = learnedCommands?.lookup(perceived)
+        return if (cached != null) {
+            VoxynLogger.i("Matched learned shortcut '${cached.normalizedPhrase}' -> ${cached.action}", "ENGINE")
+            PhaseResult.Success(IntentResult(cached.action, cached.params, confidence = 0.90f, rawInput = perceived))
+        } else {
+            PhaseResult.Success(routed)
+        }
+    }
 
     private suspend fun scoreConfidence(intent: IntentResult): PhaseResult<Float> {
         val trust = memory.getTrustScore(intent.action)
@@ -1162,6 +1288,16 @@ class VoxynEngine(
 
     private suspend fun learn(intent: IntentResult, outcome: VerificationOutcome): PhaseResult<Float> {
         memory.recordOutcome(intent.action, outcome is VerificationOutcome.Success)
+        if (outcome is VerificationOutcome.Success &&
+            intent.action !in HIGH_RISK &&
+            intent.action !in setOf("CHAIN", "PILOT_GOAL")
+        ) {
+            val spoken = lastPerceivedInput?.takeIf { it.isNotBlank() }
+            if (spoken != null) {
+                learnedCommands?.learn(spoken, intent.action, intent.params)
+            }
+        }
+        lastPerceivedInput = null
         val score = memory.getTrustScore(intent.action)
         emit(PipelineEvent.TrustScoreUpdated(intent.action, score))
         return PhaseResult.Success(score)

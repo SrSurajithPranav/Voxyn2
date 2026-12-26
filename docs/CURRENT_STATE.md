@@ -291,6 +291,14 @@ Current implementation does not yet support:
 - Integrated `DistanceProvider` into `NavigationCapability` for road distance/travel-time estimates in multi-stop and distance routes.
 - Unified Dynamic Island button confirmations (`IslandApprovalRequest`, `IslandExpandedPanel`, `OverlayService`, `VoxynEngine.resolvePendingApproval`) with 30s expiration checks, full recipient+channel+body read-back, and honest OS handoff descriptions for `Unverified` external intents.
 
+### Stabilization Update — December 2026 (Batch 3: Intelligence, Context & Memory)
+
+- Added atomic `SimpleJson` disk persistence (`voxyn_learned_commands.json`) to `LearnedCommandStore` and wired lookup + post-verification learning for low-risk shortcuts in `VoxynEngine`.
+- Connected `ContextualMemoryExtractor` (respecting `memory.isAutoMemoryEnabled()`), `ContextEngine.getContextSummary()`, and stored personal notes/preferences into `VoxynEngine`'s AI context pipeline.
+- Added `"Memory"` (`MemoryPrivacyDialog`) in `MainScreen` + `VoxynViewModel` for viewing/deleting saved personal notes, wiping memory, toggling automatic fact extraction, and resetting learned command shortcuts.
+- Integrated `MorningBriefingBuilder` + `StudyScheduleHelper` + todos + reminders + weather/news signals for `"morning briefing"` / `"daily briefing"` and deadline queries.
+- Upgraded `HybridGeneralResolver` with parallel DuckDuckGo + Wikipedia web synthesis and provenance updates (`lastSourceTitle`/`lastSourceUrl`/`lastRetrievedAtMs`) pushed to `IslandSurfaceStore`.
+
 ---
 
 # Before Every Commit
