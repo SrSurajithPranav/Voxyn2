@@ -13,6 +13,9 @@ import android.content.IntentFilter
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.graphics.PixelFormat
 import android.os.Build
 import android.os.Handler
@@ -40,6 +43,7 @@ class OverlayService : Service() {
     private val engine: VoxynEngine by inject()
     private var batteryReceiver: BroadcastReceiver? = null
     private var audioDeviceCallback: AudioDeviceCallback? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     companion object {
         const val CHANNEL_ID = "voxyn_overlay"
@@ -342,6 +346,27 @@ class OverlayService : Service() {
                 surfaceStore.setHeadphonesConnected(false, available = false)
             }
         }
+        runCatching {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return@runCatching
+            val activeCaps = cm.activeNetwork?.let { cm.getNetworkCapabilities(it) }
+            val initialOnline = activeCaps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+            petStateBridge.setNetworkAvailable(initialOnline)
+            val netCb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    petStateBridge.setNetworkAvailable(true)
+                }
+
+                override fun onLost(network: Network) {
+                    val stillOnline = cm.activeNetwork?.let { cm.getNetworkCapabilities(it) }
+                        ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+                    petStateBridge.setNetworkAvailable(stillOnline)
+                }
+            }
+            cm.registerDefaultNetworkCallback(netCb)
+            networkCallback = netCb
+        }.onFailure {
+            VoxynLogger.w("Network callback registration skipped: ${it.message}", "OVERLAY")
+        }
     }
 
     private fun updateHeadphones(audioManager: AudioManager) {
@@ -368,6 +393,12 @@ class OverlayService : Service() {
             }
         }
         audioDeviceCallback = null
+        networkCallback?.let { cb ->
+            runCatching {
+                (getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager)?.unregisterNetworkCallback(cb)
+            }
+        }
+        networkCallback = null
     }
 
     fun setMicrophoneLevel(rmsDb: Float) {

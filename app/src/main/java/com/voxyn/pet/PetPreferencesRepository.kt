@@ -4,6 +4,8 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -11,9 +13,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
+import java.time.LocalDate
 
 /**
- * Persists companion character selection, wardrobe accessories, room theme, and motion/sound settings.
+ * Persists companion character selection, wardrobe accessories, room theme, motion/sound settings,
+ * and genuine care/task progression metrics (XP, streak days, completed tasks).
  */
 class PetPreferencesRepository(
     private val preferences: DataStore<Preferences>,
@@ -109,6 +113,31 @@ class PetPreferencesRepository(
         preferences.edit { prefs -> prefs[KEY_HAPTICS_ENABLED] = enabled }
     }
 
+    suspend fun recordCareActivity(
+        xpGain: Int,
+        countAsCompletedTask: Boolean = false,
+        epochDay: Long = LocalDate.now().toEpochDay()
+    ) {
+        if (xpGain <= 0 && !countAsCompletedTask) return
+        preferences.edit { prefs ->
+            val currentXp = prefs[KEY_BOND_XP] ?: 0
+            val currentTasks = prefs[KEY_COMPLETED_TASKS] ?: 0
+            val currentStreak = prefs[KEY_STREAK_DAYS] ?: 0
+            val lastDay = prefs[KEY_LAST_CARE_DAY] ?: -1L
+            val nextStreak = when {
+                lastDay == epochDay -> currentStreak.coerceAtLeast(1)
+                lastDay == epochDay - 1L -> currentStreak + 1
+                else -> 1
+            }
+            prefs[KEY_BOND_XP] = (currentXp + xpGain.coerceAtLeast(0)).coerceAtLeast(0)
+            if (countAsCompletedTask) {
+                prefs[KEY_COMPLETED_TASKS] = currentTasks + 1
+            }
+            prefs[KEY_STREAK_DAYS] = nextStreak
+            prefs[KEY_LAST_CARE_DAY] = epochDay
+        }
+    }
+
     private fun decode(prefs: Preferences): PetWardrobeConfig {
         val characterId = PetCharacterId.fromId(prefs[KEY_CHARACTER])
         val colorThemeId = prefs[KEY_COLOR_THEME]
@@ -123,7 +152,11 @@ class PetPreferencesRepository(
             animationsEnabled = prefs[KEY_ANIMATIONS_ENABLED] ?: true,
             reduceMotionOverride = prefs[KEY_REDUCE_MOTION] ?: false,
             soundEnabled = prefs[KEY_SOUND_ENABLED] ?: false,
-            hapticsEnabled = prefs[KEY_HAPTICS_ENABLED] ?: true
+            hapticsEnabled = prefs[KEY_HAPTICS_ENABLED] ?: true,
+            bondXp = prefs[KEY_BOND_XP] ?: 0,
+            streakDays = prefs[KEY_STREAK_DAYS] ?: 0,
+            completedTasksCount = prefs[KEY_COMPLETED_TASKS] ?: 0,
+            lastCareDayEpochDay = prefs[KEY_LAST_CARE_DAY] ?: -1L
         )
     }
 
@@ -158,5 +191,9 @@ class PetPreferencesRepository(
         val KEY_REDUCE_MOTION = booleanPreferencesKey("pet_reduce_motion")
         val KEY_SOUND_ENABLED = booleanPreferencesKey("pet_sound_enabled")
         val KEY_HAPTICS_ENABLED = booleanPreferencesKey("pet_haptics_enabled")
+        val KEY_BOND_XP = intPreferencesKey("pet_bond_xp")
+        val KEY_STREAK_DAYS = intPreferencesKey("pet_streak_days")
+        val KEY_COMPLETED_TASKS = intPreferencesKey("pet_completed_tasks")
+        val KEY_LAST_CARE_DAY = longPreferencesKey("pet_last_care_day")
     }
 }

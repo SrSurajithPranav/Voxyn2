@@ -153,7 +153,11 @@ class PetStateBridge(
             soundEnabled = config.soundEnabled,
             hapticsEnabled = config.hapticsEnabled,
             roomEnabled = config.roomEnabled,
-            personality = character.defaultPersonality
+            personality = character.defaultPersonality,
+            bondXp = config.bondXp,
+            bondLevel = 1 + (config.bondXp.coerceAtLeast(0) / 100),
+            streakDays = config.streakDays,
+            completedTasksCount = config.completedTasksCount
         )
     }
 

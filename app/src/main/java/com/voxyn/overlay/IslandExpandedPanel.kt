@@ -207,8 +207,16 @@ internal fun IslandExpandedPanel(
                     state = petState,
                     soundManager = petSoundManager,
                     visible = state.expanded,
-                    onOpenWardrobe = { activeTab = 1 }
+                    onOpenWardrobe = { activeTab = 1 },
+                    onCareInteraction = { xp ->
+                        scope.launch { petPreferencesRepository.recordCareActivity(xpGain = xp) }
+                    }
                 )
+
+                var editingTranscript by remember { mutableStateOf(false) }
+                var editedTranscript by remember(state.verifiedTranscript, state.partialTranscript) {
+                    mutableStateOf(state.verifiedTranscript ?: state.partialTranscript)
+                }
 
                 val currentTranscript = when {
                     state.partialTranscript.isNotBlank() -> "Live: ${state.partialTranscript}"
@@ -217,11 +225,115 @@ internal fun IslandExpandedPanel(
                     state.voiceState == IslandState.RECOVERING -> state.label
                     else -> "Say \"Hey VOXYN\" or tap the mic above"
                 }
-                InfoCard("Transcript", currentTranscript, accent)
+
+                if (editingTranscript) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color(0xFF1F222A), RoundedCornerShape(16.dp))
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("Correct Transcript", fontSize = 11.sp, color = accent, fontWeight = FontWeight.SemiBold)
+                        OutlinedTextField(
+                            value = editedTranscript,
+                            onValueChange = { editedTranscript = it },
+                            singleLine = true,
+                            colors = fieldColors(accent),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = {
+                                    val clean = editedTranscript.trim()
+                                    if (clean.isNotEmpty()) {
+                                        onShortcut(clean)
+                                    }
+                                    editingTranscript = false
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = accent),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f)
+                            ) { Text("Run", color = Color.Black, fontWeight = FontWeight.Bold) }
+                            Button(
+                                onClick = { editingTranscript = false },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF333742)),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f)
+                            ) { Text("Cancel", color = Color.White) }
+                        }
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color(0xFF1F222A), RoundedCornerShape(16.dp))
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Transcript", fontSize = 11.sp, color = accent, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "Edit / Type",
+                                fontSize = 11.sp,
+                                color = Color(0xFF80DEEA),
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.clickable {
+                                    editedTranscript = state.verifiedTranscript ?: state.partialTranscript
+                                    editingTranscript = true
+                                }
+                            )
+                        }
+                        Text(currentTranscript, fontSize = 13.sp, color = Color(0xFFE6EDF3))
+                    }
+                }
+
+                if (!state.plannerStepText.isNullOrBlank()) {
+                    InfoCard("Pilot Execution", state.plannerStepText.orEmpty(), Color(0xFF38BDF8))
+                }
 
                 if (state.recentAction != null || state.verificationOutcome != null) {
                     val summary = listOfNotNull(state.recentAction, state.verificationOutcome).joinToString(" · ")
                     InfoCard("Last Action", summary, accent)
+                }
+
+                if (!state.lastSourceTitle.isNullOrBlank()) {
+                    val freshness = formatFreshness(state.lastRetrievedAtMs)
+                    val sourceBody = if (freshness != null) {
+                        "${state.lastSourceTitle} · Updated $freshness"
+                    } else {
+                        state.lastSourceTitle.orEmpty()
+                    }
+                    val url = state.lastSourceUrl?.takeIf { it.startsWith("http") }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color(0xFF1F222A), RoundedCornerShape(16.dp))
+                            .let { m ->
+                                if (url != null) {
+                                    m.clickable {
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url))
+                                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            )
+                                        }.onFailure { VoxynLogger.w("Could not open source URL: ${it.message}", "OVERLAY") }
+                                    }
+                                } else m
+                            }
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text("Web Source", fontSize = 11.sp, color = Color(0xFF80CBC4), fontWeight = FontWeight.SemiBold)
+                        Text(sourceBody, fontSize = 12.sp, color = Color(0xFFE6EDF3))
+                        if (url != null) {
+                            Text("Tap to open link", fontSize = 10.sp, color = Color(0xFF64B5F6))
+                        }
+                    }
                 }
 
                 val pipelineBusy = state.voiceState in setOf(
@@ -231,6 +343,14 @@ internal fun IslandExpandedPanel(
                 if (state.voiceState == IslandState.CONFIRMATION || state.pendingApproval != null) {
                     val approval = state.pendingApproval
                     if (approval != null) {
+                        var nowMs by remember(approval.id) { mutableStateOf(System.currentTimeMillis()) }
+                        LaunchedEffect(approval.id) {
+                            while (!approval.isExpired(nowMs)) {
+                                kotlinx.coroutines.delay(1_000L)
+                                nowMs = System.currentTimeMillis()
+                            }
+                        }
+                        val remainingSec = ((approval.createdAtMs + approval.timeoutMs - nowMs) / 1000L).coerceAtLeast(0L)
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -238,7 +358,10 @@ internal fun IslandExpandedPanel(
                                 .padding(10.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Text(approval.title, color = Color(0xFFFCD34D), fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(approval.title, color = Color(0xFFFCD34D), fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                                Text("${remainingSec}s", color = Color(0xFFFCD34D), fontSize = 11.sp)
+                            }
                             Text(approval.detail, color = Color.White, fontSize = 12.sp)
                         }
                     }
@@ -535,3 +658,16 @@ private fun fieldColors(accent: Color) = OutlinedTextFieldDefaults.colors(
     unfocusedTextColor = Color.White,
     cursorColor = accent
 )
+
+private fun formatFreshness(retrievedAtMs: Long?): String? {
+    val ts = retrievedAtMs ?: return null
+    val elapsedMs = (System.currentTimeMillis() - ts).coerceAtLeast(0L)
+    val mins = elapsedMs / 60_000L
+    val hours = mins / 60L
+    return when {
+        mins < 1L -> "just now"
+        mins < 60L -> "${mins}m ago"
+        hours < 24L -> "${hours}h ago"
+        else -> "${hours / 24L}d ago"
+    }
+}

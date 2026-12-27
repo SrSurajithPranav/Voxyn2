@@ -145,5 +145,9 @@ data class PetWardrobeConfig(
     val animationsEnabled: Boolean = true,
     val reduceMotionOverride: Boolean = false,
     val soundEnabled: Boolean = false, // Disabled by default per privacy/quiet-first policy
-    val hapticsEnabled: Boolean = true
+    val hapticsEnabled: Boolean = true,
+    val bondXp: Int = 0,
+    val streakDays: Int = 0,
+    val completedTasksCount: Int = 0,
+    val lastCareDayEpochDay: Long = -1L
 )

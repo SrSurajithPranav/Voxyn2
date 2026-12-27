@@ -83,7 +83,11 @@ data class PetPresentationState(
     val soundEnabled: Boolean = false,
     val hapticsEnabled: Boolean = true,
     val roomEnabled: Boolean = true,
-    val personality: PetPersonalityProfile = PetCharacters.VOXI.defaultPersonality
+    val personality: PetPersonalityProfile = PetCharacters.VOXI.defaultPersonality,
+    val bondXp: Int = 0,
+    val bondLevel: Int = 1,
+    val streakDays: Int = 0,
+    val completedTasksCount: Int = 0
 ) {
     val canAnimate: Boolean get() = animationsEnabled && !reduceMotion
 }

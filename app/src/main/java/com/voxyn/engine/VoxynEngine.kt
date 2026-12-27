@@ -88,7 +88,8 @@ class VoxynEngine(
     private val activityRepository: com.voxyn.overlay.IslandActivityRepository? = null,
     private val weatherProvider: com.voxyn.web.WeatherProvider? = null,
     private val newsProvider: com.voxyn.web.NewsSearchProvider? = null,
-    private val pilotAgent: com.voxyn.execution.PilotAgentEngine? = null
+    private val pilotAgent: com.voxyn.execution.PilotAgentEngine? = null,
+    private val petPreferencesRepository: com.voxyn.pet.PetPreferencesRepository? = null
 ) {
     private val _events = MutableSharedFlow<PipelineEvent>(extraBufferCapacity = 64)
     val events: SharedFlow<PipelineEvent> = _events
@@ -1370,6 +1371,11 @@ class VoxynEngine(
 
     private suspend fun learn(intent: IntentResult, outcome: VerificationOutcome): PhaseResult<Float> {
         memory.recordOutcome(intent.action, outcome is VerificationOutcome.Success)
+        if (outcome is VerificationOutcome.Success) {
+            runCatching {
+                petPreferencesRepository?.recordCareActivity(xpGain = 10, countAsCompletedTask = true)
+            }
+        }
         if (outcome is VerificationOutcome.Success &&
             intent.action !in HIGH_RISK &&
             intent.action !in setOf("CHAIN", "PILOT_GOAL")

@@ -280,7 +280,8 @@ val appModule = module {
             activityRepository = get(),
             weatherProvider = get(),
             newsProvider = get(),
-            pilotAgent = get()
+            pilotAgent = get(),
+            petPreferencesRepository = get()
         )
     }
 

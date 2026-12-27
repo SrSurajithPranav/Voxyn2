@@ -306,6 +306,12 @@ Current implementation does not yet support:
 - Implemented free-tier BYOK `GeminiVisionProvider` (`gemini-2.0-flash:generateContent`) and `ScreenVisionAnalyzer` behind `VisionProvider`, backed by API 30+ `VoxynAccessibilityService.captureScreenJpegBytes()` (guarded by `SensitiveScreenGuard`) with redacted Accessibility text fallback when offline or unconfigured.
 - Added `"ANALYZE_SCREEN"` intent routing and `ACTION_SEND` (`image/*`) share support in `MainActivity` + `VoxynViewModel.analyzeSharedImage`.
 
+### Stabilization Update — December 2026 (Batch 5: Dynamic Island Live Controls & Pet Ecosystem)
+
+- Upgraded `IslandExpandedPanel` with inline **Edit / Type** transcript correction (`"Run"` submits edited command), live `Pilot Execution` step indicator (`plannerStepText`), clickable **Web Source** card showing source name, relative freshness, and link launch, plus a live confirmation countdown timer.
+- Wired real `ConnectivityManager.NetworkCallback` updates in `OverlayService` to keep `PetStateBridge.setNetworkAvailable` synced with live network changes.
+- Added persisted companion care progression (`bondXp`, `bondLevel`, `streakDays`, `completedTasksCount`, `lastCareDayEpochDay`) in `PetPreferencesRepository` and `PetWardrobeConfig` with backward-compatible DataStore defaults, surfaced inside `PetInteractiveStage` and incremented solely on genuine pet taps and verified voice task completions (`VoxynEngine.learn`).
+
 ---
 
 # Before Every Commit

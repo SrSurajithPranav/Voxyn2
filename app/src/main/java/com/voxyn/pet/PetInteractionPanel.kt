@@ -53,6 +53,7 @@ fun PetInteractiveStage(
     soundManager: PetSoundManager,
     visible: Boolean = true,
     onOpenWardrobe: (() -> Unit)? = null,
+    onCareInteraction: ((Int) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -92,10 +93,12 @@ fun PetInteractiveStage(
                     val expr = controller.onTap(state.character, context)
                     val effect = if (expr == PetExpression.POKE_HAPPY) PetSoundEffect.HAPPY_REACTION else PetSoundEffect.SURPRISE
                     soundManager.play(effect, state)
+                    onCareInteraction?.invoke(3)
                 },
                 onDoubleTap = {
                     controller.onDoubleTap(state.character, context)
                     soundManager.play(PetSoundEffect.HAPPY_REACTION, state)
+                    onCareInteraction?.invoke(5)
                 },
                 onLongPress = { onOpenWardrobe?.invoke() },
                 modifier = Modifier
@@ -122,6 +125,12 @@ fun PetInteractiveStage(
                         color = Color(state.theme.accentArgb)
                     )
                 }
+
+                Text(
+                    text = "Lv ${state.bondLevel} · ${state.bondXp} XP · ${state.streakDays}d streak",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFF90CAF9)
+                )
 
                 if (!bubble.isNullOrBlank()) {
                     Text(

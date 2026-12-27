@@ -118,6 +118,26 @@ class IslandSurfaceStoreTest {
         }
     }
 
+    @Test
+    fun pilotProgressAndProvenanceUpdateAndClearOnIdle() = runBlocking {
+        val fixture = fixture()
+        try {
+            val store = fixture.store
+            store.setVoiceState(IslandState.EXECUTING)
+            assertTrue(store.setPilotProgress("Step 2/12: Tapping Search"))
+            assertEquals("Step 2/12: Tapping Search", store.state.value.plannerStepText)
+
+            assertTrue(store.setAnswerProvenance("Wikipedia", "https://en.wikipedia.org/wiki/CRISPR", 1_700_000_000_000L))
+            assertEquals("Wikipedia", store.state.value.lastSourceTitle)
+            assertEquals("https://en.wikipedia.org/wiki/CRISPR", store.state.value.lastSourceUrl)
+
+            store.setVoiceState(IslandState.IDLE)
+            assertEquals(null, store.state.value.plannerStepText)
+        } finally {
+            fixture.close()
+        }
+    }
+
     private fun fixture(): Fixture {
         val directory = Files.createTempDirectory("voxyn-island-test").toFile()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
