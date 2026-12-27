@@ -128,15 +128,17 @@ fun MainScreen(
                         maxLines = 1
                     )
                 }
-                OutlinedButton(
-                    onClick = { showDiagnostics = true },
-                    modifier = Modifier.weight(0.95f),
-                    border = BorderStroke(1.dp, Color(0x28FFFFFF)),
-                    colors = ButtonDefaults.outlinedButtonColors(containerColor = VoxynSurface),
-                    shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
-                ) {
-                    Text("Diagnostics", color = Color(0xFF90CAF9), fontSize = 11.sp, maxLines = 1)
+                if (com.voxyn.BuildConfig.DEBUG) {
+                    OutlinedButton(
+                        onClick = { showDiagnostics = true },
+                        modifier = Modifier.weight(0.95f),
+                        border = BorderStroke(1.dp, Color(0x28FFFFFF)),
+                        colors = ButtonDefaults.outlinedButtonColors(containerColor = VoxynSurface),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                    ) {
+                        Text("Diagnostics", color = Color(0xFF90CAF9), fontSize = 11.sp, maxLines = 1)
+                    }
                 }
             }
 
@@ -234,29 +236,23 @@ fun MainScreen(
             )
         }
 
-        if (showDiagnostics) {
-            val report = viewModel.exportDiagnosticReport()
-            AlertDialog(
-                onDismissRequest = { showDiagnostics = false },
-                title = { Text("Voice Diagnostics Report", color = Color.White) },
-                text = {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 350.dp)
-                            .verticalScroll(rememberScrollState())
-                    ) {
-                        Text(
-                            text = report,
-                            color = Color(0xFFCFD8DC),
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace
-                        )
-                    }
-                },
-                confirmButton = {
-                    TextButton(onClick = { showDiagnostics = false }) { Text("Close") }
-                }
+        if (com.voxyn.BuildConfig.DEBUG && showDiagnostics) {
+            val utterances by viewModel.utteranceDiagnostics.collectAsState()
+            val snapshot by viewModel.diagnosticSnapshot.collectAsState()
+            val fileLogOptIn by viewModel.fileLogOptIn.collectAsState()
+            val httpLogOptIn by viewModel.httpLogOptIn.collectAsState()
+            var report by remember { mutableStateOf(viewModel.exportDiagnosticReport()) }
+            DebugVoiceDiagnosticsDialog(
+                utterances = utterances,
+                snapshot = snapshot,
+                sanitizedReport = report,
+                fileLogOptIn = fileLogOptIn,
+                httpLogOptIn = httpLogOptIn,
+                onToggleFileLog = { viewModel.setFileLogOptIn(it) },
+                onToggleHttpLog = { viewModel.setHttpLogOptIn(it) },
+                onClearHistory = { viewModel.clearUtteranceDiagnostics() },
+                onRefreshReport = { report = viewModel.exportDiagnosticReport() },
+                onDismiss = { showDiagnostics = false }
             )
         }
 

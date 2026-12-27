@@ -10,6 +10,13 @@ package com.voxyn.voice
  *
  *   wake candidate → SpeakerVerifier → SpeechRecognizerEngine → SpeechNormalizer
  */
+/** Capture metadata passed alongside or right before a terminal recognition callback. */
+data class RecognitionCaptureStats(
+    val audioRoute: String = "Unknown",
+    val capturedAudioDurationMs: Long = 0L,
+    val vadAudioDurationMs: Long? = null
+)
+
 interface SpeechRecognizerEngine {
 
     /** True while the engine owns the microphone and is capturing. */
@@ -36,6 +43,9 @@ interface SpeechRecognizerEngine {
     interface Listener {
         /** Underlying AudioRecord session ID is active so service can attach hardware AEC/NS/AGC cleanly. */
         fun onAudioSessionReady(audioSessionId: Int) = Unit
+
+        /** Capture metadata (audio route, raw captured length, and post-VAD speech length). */
+        fun onCaptureStats(stats: RecognitionCaptureStats) = Unit
 
         /** First speech frame was detected (only engines with VAD report this). */
         fun onSpeechDetected()

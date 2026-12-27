@@ -53,11 +53,37 @@ class VoxynViewModel(
     private val memoryRepository: com.voxyn.memory.MemoryRepository? = null,
     private val learnedCommandStore: com.voxyn.memory.LearnedCommandStore? = null,
     private val screenVisionAnalyzer: com.voxyn.vision.ScreenVisionAnalyzer? = null,
-    private val capabilityRegistry: com.voxyn.execution.CapabilityRegistry? = null
+    private val capabilityRegistry: com.voxyn.execution.CapabilityRegistry? = null,
+    private val setFileLogEnabledFn: (Boolean) -> Boolean = { VoxynLogger.setFileSinkEnabled(null, it) },
+    private val setHttpLogEnabledFn: (Boolean) -> Boolean = { VoxynLogger.setHttpSinkEnabled(null, it) }
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(VoxynUiState())
     val state: StateFlow<VoxynUiState> = _state.asStateFlow()
+
+    val utteranceDiagnostics: StateFlow<List<com.voxyn.voice.UtteranceDiagnosticRecord>> =
+        diagnostics?.utteranceHistory ?: MutableStateFlow(emptyList())
+
+    val diagnosticSnapshot: StateFlow<com.voxyn.voice.VoiceDiagnosticSnapshot> =
+        diagnostics?.snapshotFlow ?: MutableStateFlow(com.voxyn.voice.VoiceDiagnosticSnapshot())
+
+    private val _fileLogOptIn = MutableStateFlow(VoxynLogger.isFileSinkEnabled())
+    val fileLogOptIn: StateFlow<Boolean> = _fileLogOptIn.asStateFlow()
+
+    private val _httpLogOptIn = MutableStateFlow(VoxynLogger.isHttpSinkEnabled())
+    val httpLogOptIn: StateFlow<Boolean> = _httpLogOptIn.asStateFlow()
+
+    fun setFileLogOptIn(enabled: Boolean) {
+        _fileLogOptIn.value = setFileLogEnabledFn(enabled)
+    }
+
+    fun setHttpLogOptIn(enabled: Boolean) {
+        _httpLogOptIn.value = setHttpLogEnabledFn(enabled)
+    }
+
+    fun clearUtteranceDiagnostics() {
+        diagnostics?.clearUtteranceHistory()
+    }
 
     private val _localAi = MutableStateFlow(LocalAiUiState())
     val localAi: StateFlow<LocalAiUiState> = _localAi.asStateFlow()

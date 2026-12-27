@@ -6,7 +6,8 @@ import kotlin.math.*
 sealed class VerificationResult {
     data class Verified(
         val profile: SpeakerProfile,
-        val similarity: Float
+        val similarity: Float,
+        val threshold: Float = SpeakerVerifier.SIMILARITY_THRESHOLD
     ) : VerificationResult()
 
     data class RejectedUnknownSpeaker(
@@ -300,7 +301,7 @@ class SpeakerVerifier(private val repository: SpeakerProfileRepository) {
 
         return if (bestMatch != null && bestSimilarity >= threshold) {
             VoxynLogger.i("Speaker verified: \"${bestMatch.name}\" (similarity=${"%.3f".format(bestSimilarity)})", "SPEAKER")
-            VerificationResult.Verified(bestMatch, bestSimilarity)
+            VerificationResult.Verified(bestMatch, bestSimilarity, threshold)
         } else {
             VoxynLogger.w("Speaker rejected: unknown voice (bestSimilarity=${"%.3f".format(bestSimilarity)}, threshold=$threshold)", "SPEAKER")
             VerificationResult.RejectedUnknownSpeaker(bestSimilarity, threshold)

@@ -153,15 +153,30 @@ class SherpaParakeetRecognizer(
             listener?.onAudioSessionReady(record.audioSessionId)
 
             VoxynLogger.i("ASR: command capture started (mode=$captureMode)", "ASR")
-            var startTime = SystemClock.elapsedRealtime()
+            val sessionStartedAtMs = SystemClock.elapsedRealtime()
+            var startTime = sessionStartedAtMs
             var speechNotified = false
             var consecutiveReadFailures = 0
+            var routeReported = false
+            var detectedAudioRoute = AudioRouteResolver.resolveCaptureRoute(record, context)
+            listener?.onCaptureStats(RecognitionCaptureStats(audioRoute = detectedAudioRoute))
             val buffer = ShortArray(CHUNK_SAMPLES)
 
             val aggregatedTexts = mutableListOf<String>()
             val aggregatedFloats = ArrayList<Float>(SAMPLE_RATE * 4)
             var totalInferenceMs = 0L
             var lastSegmentEndedAtMs = 0L
+            var vadSamplesTotal = 0L
+
+            fun currentCaptureStats(capturedEndMs: Long = SystemClock.elapsedRealtime()): RecognitionCaptureStats {
+                val vadMs = vadSamplesTotal * 1000L / SAMPLE_RATE
+                val capturedMs = (capturedEndMs - sessionStartedAtMs).coerceAtLeast(vadMs)
+                return RecognitionCaptureStats(
+                    audioRoute = detectedAudioRoute,
+                    capturedAudioDurationMs = capturedMs,
+                    vadAudioDurationMs = vadMs
+                )
+            }
 
             fun emitAggregatedResult() {
                 val mergedText = mergeTranscriptSegments(aggregatedTexts)
@@ -170,6 +185,7 @@ class SherpaParakeetRecognizer(
                     val shortSamples = ShortArray(aggregatedFloats.size) { idx ->
                         (aggregatedFloats[idx] * 32767.0f).toInt().coerceIn(-32768, 32767).toShort()
                     }
+                    listener?.onCaptureStats(currentCaptureStats())
                     VoxynLogger.i("ASR: transcript = \"$mergedText\"", "ASR")
                     listener?.onResult(mergedText, totalAudioMs, totalInferenceMs, shortSamples)
                 }
@@ -186,6 +202,11 @@ class SherpaParakeetRecognizer(
                     continue
                 }
                 consecutiveReadFailures = 0
+                if (!routeReported) {
+                    routeReported = true
+                    detectedAudioRoute = AudioRouteResolver.resolveCaptureRoute(record, context)
+                    listener?.onCaptureStats(currentCaptureStats())
+                }
                 val now = SystemClock.elapsedRealtime()
 
                 val samples = FloatArray(read) { buffer[it] / 32768.0f }
@@ -205,6 +226,7 @@ class SherpaParakeetRecognizer(
                     val segment = vadEngine.front()
                     vadEngine.pop()
                     val segSamples = segment.samples
+                    vadSamplesTotal += segSamples.size
                     val audioMs = segSamples.size * 1000L / SAMPLE_RATE
                     VoxynLogger.i("ASR: speech segment complete (audio duration = ${audioMs} ms)", "ASR")
 
@@ -246,6 +268,7 @@ class SherpaParakeetRecognizer(
                 }
 
                 if (!speechNotified && !hasBufferedTranscript && now - startTime >= SILENCE_TIMEOUT_MS) {
+                    listener?.onCaptureStats(currentCaptureStats(now))
                     listener?.onNoSpeech()
                     isRunning = false
                     return
@@ -268,6 +291,13 @@ class SherpaParakeetRecognizer(
             throw e
         } catch (e: Exception) {
             VoxynLogger.e("ASR capture failed: ${e.message}", tag = "ASR")
+            listener?.onCaptureStats(
+                RecognitionCaptureStats(
+                    audioRoute = AudioRouteResolver.resolveCaptureRoute(record, context),
+                    capturedAudioDurationMs = 0L,
+                    vadAudioDurationMs = null
+                )
+            )
             listener?.onError(e.message ?: "Audio capture failed")
         } finally {
             // Natural completion must release the mic and native VAD on this thread.

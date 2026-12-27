@@ -1,10 +1,37 @@
 package com.voxyn.voice
 
 import com.voxyn.utils.VoxynLogger
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * Per-utterance diagnostic telemetry shown in the debug-only Voice Diagnostics screen.
+ */
+data class UtteranceDiagnosticRecord(
+    val id: String,
+    val sessionId: String,
+    val timestampMs: Long,
+    val engineName: String,
+    val listeningMode: String,
+    val wakeResult: String,
+    val transcript: String,
+    val speakerOutcome: String,
+    val speakerScore: Float? = null,
+    val speakerThreshold: Float? = null,
+    val audioRoute: String = "Unknown",
+    val capturedAudioDurationMs: Long = 0L,
+    val vadAudioDurationMs: Long? = null,
+    val rmsEnergyDb: Float = -90f,
+    val isClipping: Boolean = false,
+    val asrLatencyMs: Long = 0L,
+    val rejectionReason: String = "",
+    val accepted: Boolean = true
+)
 
 data class VoiceDiagnosticSnapshot(
     val sessionId: String = "",
@@ -12,19 +39,25 @@ data class VoiceDiagnosticSnapshot(
     val activeEngine: String = "Unknown",
     val modelReady: Boolean = false,
     val wakeState: String = "IDLE",
+    val wakeResult: String = "NONE",
     val micState: String = "CLOSED",
     val sampleRate: Int = 16000,
+    val audioRoute: String = "Unknown",
     val audioDurationMs: Long = 0L,
+    val vadAudioDurationMs: Long? = null,
     val rmsEnergyDb: Float = 0.0f,
     val isClipping: Boolean = false,
     val partialTranscript: String = "",
     val finalTranscript: String = "",
     val asrLatencyMs: Long = 0L,
     val speakerVerificationResult: String = "NOT_EVALUATED",
+    val speakerScore: Float? = null,
+    val speakerThreshold: Float? = null,
     val authorizationOutcome: String = "NOT_EVALUATED",
     val pipelineStage: String = "IDLE",
     val commandOutcome: String = "NONE",
     val fallbackEngaged: Boolean = false,
+    val rejectionReason: String = "",
     val failureReason: String = ""
 )
 
@@ -36,32 +69,52 @@ class VoiceDiagnosticsManager(
 
     companion object {
         private const val MAX_LOG_EVENTS = 50
+        const val MAX_UTTERANCE_HISTORY = 100
         const val DEFAULT_TEMP_TTL_MS = 60L * 60L * 1000L // 1 hour
         private const val TEMP_PREFIX = "diag_"
         private const val TEMP_SUFFIX = ".tmp"
     }
 
     private val sessionCounter = AtomicLong(0)
+    private val utteranceCounter = AtomicLong(0)
+    private val snapshotLock = Any()
     private val currentSnapshot = AtomicReference(VoiceDiagnosticSnapshot())
     private val eventHistory = ConcurrentLinkedQueue<String>()
 
+    private val _snapshotFlow = MutableStateFlow(VoiceDiagnosticSnapshot())
+    val snapshotFlow: StateFlow<VoiceDiagnosticSnapshot> = _snapshotFlow.asStateFlow()
+
+    private val _utteranceHistory = MutableStateFlow<List<UtteranceDiagnosticRecord>>(emptyList())
+    val utteranceHistory: StateFlow<List<UtteranceDiagnosticRecord>> = _utteranceHistory.asStateFlow()
+
     init {
         purgeExpiredTempFiles()
+    }
+
+    private fun updateSnapshot(transform: (VoiceDiagnosticSnapshot) -> VoiceDiagnosticSnapshot) {
+        val next = synchronized(snapshotLock) {
+            val updated = transform(currentSnapshot.get())
+            currentSnapshot.set(updated)
+            updated
+        }
+        _snapshotFlow.value = next
     }
 
     fun startSession(engineName: String): String {
         purgeExpiredTempFiles()
         val now = clockMs()
         val id = "vses_${now}_${sessionCounter.incrementAndGet()}"
-        currentSnapshot.set(
-            VoiceDiagnosticSnapshot(
-                sessionId = id,
-                timestampMs = now,
-                activeEngine = engineName,
-                micState = "CAPTURING",
-                wakeState = "WAKE_TRIGGERED"
-            )
+        val fresh = VoiceDiagnosticSnapshot(
+            sessionId = id,
+            timestampMs = now,
+            activeEngine = engineName,
+            micState = "CAPTURING",
+            wakeState = "WAKE_TRIGGERED"
         )
+        synchronized(snapshotLock) {
+            currentSnapshot.set(fresh)
+        }
+        _snapshotFlow.value = fresh
         recordEvent("Session $id started with engine $engineName")
         return id
     }
@@ -77,74 +130,139 @@ class VoiceDiagnosticsManager(
         purgeExpiredTempFiles()
     }
 
-    fun recordAudioQuality(durationMs: Long, rmsDb: Float, clipping: Boolean) {
-        val current = currentSnapshot.get()
-        currentSnapshot.set(
+    fun recordAudioRoute(route: String) {
+        if (route.isBlank()) return
+        updateSnapshot { it.copy(audioRoute = route) }
+    }
+
+    fun recordAudioQuality(
+        durationMs: Long,
+        rmsDb: Float,
+        clipping: Boolean,
+        vadDurationMs: Long? = null,
+        audioRoute: String? = null
+    ) {
+        updateSnapshot { current ->
             current.copy(
                 audioDurationMs = durationMs,
+                vadAudioDurationMs = vadDurationMs ?: current.vadAudioDurationMs,
+                audioRoute = audioRoute?.takeIf { it.isNotBlank() } ?: current.audioRoute,
                 rmsEnergyDb = rmsDb,
                 isClipping = clipping
             )
-        )
-        recordEvent("Audio: ${durationMs}ms, RMS=${"%.1f".format(rmsDb)}dB, clipping=$clipping")
+        }
+        val vadText = vadDurationMs?.let { ", vad=${it}ms" }.orEmpty()
+        recordEvent("Audio: ${durationMs}ms$vadText, RMS=${"%.1f".format(rmsDb)}dB, clipping=$clipping")
     }
 
     fun recordTranscript(partial: String? = null, final: String? = null, latencyMs: Long = 0L) {
-        val current = currentSnapshot.get()
-        currentSnapshot.set(
+        updateSnapshot { current ->
             current.copy(
                 partialTranscript = partial ?: current.partialTranscript,
                 finalTranscript = final ?: current.finalTranscript,
                 asrLatencyMs = if (latencyMs > 0) latencyMs else current.asrLatencyMs
             )
-        )
+        }
         if (final != null) {
             recordEvent("Transcript: \"$final\" (${latencyMs}ms)")
         }
     }
 
-    fun recordSpeakerVerification(result: String, authorized: Boolean) {
-        val current = currentSnapshot.get()
-        currentSnapshot.set(
+    fun recordSpeakerVerification(
+        result: String,
+        authorized: Boolean,
+        score: Float? = null,
+        threshold: Float? = null
+    ) {
+        updateSnapshot { current ->
             current.copy(
                 speakerVerificationResult = result,
+                speakerScore = score ?: current.speakerScore,
+                speakerThreshold = threshold ?: current.speakerThreshold,
                 authorizationOutcome = if (authorized) "AUTHORIZED" else "DENIED"
             )
+        }
+        val scoreInfo = if (score != null && threshold != null) {
+            " score=${"%.3f".format(score)} thr=${"%.3f".format(threshold)}"
+        } else ""
+        recordEvent("Speaker verification: $result, authorized=$authorized$scoreInfo")
+    }
+
+    fun recordUtterance(record: UtteranceDiagnosticRecord) {
+        val nextRecord = if (record.id.isBlank()) {
+            record.copy(id = "utt_${clockMs()}_${utteranceCounter.incrementAndGet()}")
+        } else {
+            record
+        }
+        updateSnapshot { current ->
+            current.copy(
+                activeEngine = nextRecord.engineName,
+                wakeResult = nextRecord.wakeResult,
+                audioRoute = nextRecord.audioRoute,
+                audioDurationMs = nextRecord.capturedAudioDurationMs,
+                vadAudioDurationMs = nextRecord.vadAudioDurationMs,
+                rmsEnergyDb = nextRecord.rmsEnergyDb,
+                isClipping = nextRecord.isClipping,
+                finalTranscript = nextRecord.transcript,
+                asrLatencyMs = nextRecord.asrLatencyMs,
+                speakerVerificationResult = nextRecord.speakerOutcome,
+                speakerScore = nextRecord.speakerScore,
+                speakerThreshold = nextRecord.speakerThreshold,
+                authorizationOutcome = if (nextRecord.accepted) "AUTHORIZED" else "DENIED",
+                rejectionReason = nextRecord.rejectionReason
+            )
+        }
+        synchronized(snapshotLock) {
+            val updated = buildList(MAX_UTTERANCE_HISTORY) {
+                add(nextRecord)
+                addAll(_utteranceHistory.value.take(MAX_UTTERANCE_HISTORY - 1))
+            }
+            _utteranceHistory.value = updated
+        }
+        recordEvent(
+            "Utterance[${nextRecord.engineName}/${nextRecord.listeningMode}] " +
+                "wake=${nextRecord.wakeResult} route=${nextRecord.audioRoute} " +
+                "vadMs=${nextRecord.vadAudioDurationMs ?: -1} " +
+                "score=${nextRecord.speakerScore?.let { "%.3f".format(it) } ?: "N/A"}/" +
+                "${nextRecord.speakerThreshold?.let { "%.3f".format(it) } ?: "N/A"} " +
+                (if (nextRecord.rejectionReason.isNotBlank()) "reject=${nextRecord.rejectionReason}" else "accepted")
         )
-        recordEvent("Speaker verification: $result, authorized=$authorized")
+    }
+
+    fun nextUtteranceId(): String = "utt_${clockMs()}_${utteranceCounter.incrementAndGet()}"
+
+    fun clearUtteranceHistory() {
+        _utteranceHistory.value = emptyList()
     }
 
     fun recordPipelineOutcome(stage: String, outcome: String) {
-        val current = currentSnapshot.get()
-        currentSnapshot.set(
+        updateSnapshot { current ->
             current.copy(
                 pipelineStage = stage,
                 commandOutcome = outcome,
                 micState = "CLOSED"
             )
-        )
+        }
         recordEvent("Pipeline: $stage -> $outcome")
     }
 
     fun recordFallback(reason: String) {
-        val current = currentSnapshot.get()
-        currentSnapshot.set(
+        updateSnapshot { current ->
             current.copy(
                 fallbackEngaged = true,
                 failureReason = reason
             )
-        )
+        }
         recordEvent("Fallback engaged: $reason")
     }
 
     fun recordFailure(reason: String, fallbackUsed: Boolean = false) {
-        val current = currentSnapshot.get()
-        currentSnapshot.set(
+        updateSnapshot { current ->
             current.copy(
                 failureReason = reason,
                 fallbackEngaged = fallbackUsed || current.fallbackEngaged
             )
-        )
+        }
         recordEvent("Failure: $reason (fallback=$fallbackUsed)")
     }
 
@@ -161,12 +279,23 @@ class VoiceDiagnosticsManager(
             appendLine("Session ID: ${snap.sessionId}")
             appendLine("Timestamp: ${snap.timestampMs}")
             appendLine("Active Engine: ${snap.activeEngine}")
+            appendLine("Audio Route: ${snap.audioRoute}")
+            appendLine("Wake Result: ${snap.wakeResult}")
             appendLine("Fallback Used: ${snap.fallbackEngaged}")
-            appendLine("Audio Duration: ${snap.audioDurationMs} ms")
+            appendLine("Audio Duration: ${snap.audioDurationMs} ms (post-VAD: ${snap.vadAudioDurationMs ?: -1} ms)")
             appendLine("Signal RMS: ${snap.rmsEnergyDb} dB (Clipping: ${snap.isClipping})")
             appendLine("ASR Latency: ${snap.asrLatencyMs} ms")
             appendLine("Speaker Verification: ${snap.speakerVerificationResult}")
+            if (snap.speakerScore != null || snap.speakerThreshold != null) {
+                appendLine(
+                    "Speaker Score/Threshold: ${snap.speakerScore?.let { "%.3f".format(it) } ?: "N/A"} / " +
+                        "${snap.speakerThreshold?.let { "%.3f".format(it) } ?: "N/A"}"
+                )
+            }
             appendLine("Authorization: ${snap.authorizationOutcome}")
+            if (snap.rejectionReason.isNotEmpty()) {
+                appendLine("Rejection Reason: ${snap.rejectionReason}")
+            }
             appendLine("Pipeline Stage: ${snap.pipelineStage}")
             appendLine("Command Outcome: ${snap.commandOutcome}")
             if (snap.failureReason.isNotEmpty()) {
@@ -221,10 +350,13 @@ class VoiceDiagnosticsManager(
         val dir = tempDir ?: return emptyList()
         if (!dir.exists()) return emptyList()
         return dir.listFiles()
-            ?.filter { it.isFile && it.name.startsWith(TEMP_PREFIX) && it.name.endsWith(TEMP_SUFFIX) }
+            ?.filter { it.isFile && fileMatchesPrefixAndSuffix(it) }
             ?.sortedByDescending { it.lastModified() }
             ?: emptyList()
     }
+
+    private fun fileMatchesPrefixAndSuffix(file: File): Boolean =
+        file.name.startsWith(TEMP_PREFIX) && file.name.endsWith(TEMP_SUFFIX)
 
     /** Immediately deletes all temp diagnostic files. */
     fun clearAllTempFiles(): Int {

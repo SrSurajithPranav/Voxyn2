@@ -252,7 +252,6 @@ class VoiceInputService : Service() {
         activeCaptureId = captureId
         islandSurfaceStore.beginCapture(captureId)
         val mayShowPartial = speakerProfileRepository.getAllProfiles().isEmpty()
-        val listener = createEngineListener(sessionId, captureId, captureGeneration, mayShowPartial)
 
         // First-time setup: if Parakeet isn't downloaded yet, fetch it in the
         // background (progressed in the notification) while Vosk handles commands.
@@ -260,7 +259,16 @@ class VoiceInputService : Service() {
             maybeDownloadAsrModel()
         }
 
-        val recognizerEngine = engineProvider.engineForMode(listeningMode)
+        val modeAtStart = listeningMode
+        val recognizerEngine = engineProvider.engineForMode(modeAtStart)
+        val listener = createEngineListener(
+            sessionId = sessionId,
+            captureId = captureId,
+            generation = captureGeneration,
+            mayShowPartial = mayShowPartial,
+            engineName = recognizerEngine::class.simpleName ?: "Unknown",
+            modeAtStart = modeAtStart
+        )
         activeEngine = recognizerEngine
         if (!recognizerEngine.start(listener)) {
             engineProvider.reportEngineFailure(recognizerEngine, "Engine start returned false")
@@ -277,7 +285,14 @@ class VoiceInputService : Service() {
                         return@post
                     }
                     val fallbackEngine = engineProvider.getFallbackEngine()
-                    val fallbackListener = createEngineListener(sessionId, captureId, fallbackGeneration, mayShowPartial)
+                    val fallbackListener = createEngineListener(
+                        sessionId = sessionId,
+                        captureId = captureId,
+                        generation = fallbackGeneration,
+                        mayShowPartial = mayShowPartial,
+                        engineName = fallbackEngine::class.simpleName ?: "Fallback",
+                        modeAtStart = listeningMode
+                    )
                     activeEngine = fallbackEngine
                     if (!fallbackEngine.start(fallbackListener)) {
                         failTerminalCapture(captureId, "Fallback recognizer startup failed", fallbackUsed = true)
@@ -313,14 +328,35 @@ class VoiceInputService : Service() {
         return kotlin.math.sqrt(sum / samples.size).toFloat()
     }
 
+    private fun computeRmsDbAndClip(samples: ShortArray?): Pair<Float, Boolean> {
+        if (samples == null || samples.isEmpty()) return -90f to false
+        var sumSq = 0.0
+        var clippedCount = 0
+        for (s in samples) {
+            val norm = s.toDouble() / 32768.0
+            sumSq += norm * norm
+            if (kotlin.math.abs(s.toInt()) >= 32700) clippedCount++
+        }
+        val rms = kotlin.math.sqrt(sumSq / samples.size)
+        val db = if (rms > 1e-6) (20.0 * kotlin.math.log10(rms)).toFloat() else -90f
+        val clipped = clippedCount.toFloat() / samples.size > 0.05f
+        return db to clipped
+    }
+
     private fun createEngineListener(
         sessionId: String,
         captureId: String,
         generation: Long,
-        mayShowPartial: Boolean
+        mayShowPartial: Boolean,
+        engineName: String,
+        modeAtStart: ListeningMode
     ): SpeechRecognizerEngine.Listener = object : SpeechRecognizerEngine.Listener {
         private var lastPartial = ""
         private var lastPartialAt = 0L
+        @Volatile private var captureStats = RecognitionCaptureStats(
+            audioRoute = AudioRouteResolver.resolveCaptureRoute(null, this@VoiceInputService)
+        )
+        @Volatile private var lastAudioLevelDb = -90f
 
         private fun isCurrentCapture(): Boolean = !stopping && captureCallbackEpoch.isCurrent(generation)
 
@@ -329,6 +365,12 @@ class VoiceInputService : Service() {
             mainHandler.post {
                 if (isCurrentCapture()) attachAudioEffects(audioSessionId)
             }
+        }
+
+        override fun onCaptureStats(stats: RecognitionCaptureStats) {
+            if (!isCurrentCapture()) return
+            captureStats = stats
+            diagnostics.recordAudioRoute(stats.audioRoute)
         }
 
         override fun onSpeechDetected() {
@@ -348,6 +390,7 @@ class VoiceInputService : Service() {
         }
 
         override fun onAudioLevel(rmsDb: Float) {
+            lastAudioLevelDb = rmsDb
             if (isCurrentCapture()) OverlayService.instance?.setMicrophoneLevel(rmsDb)
         }
 
@@ -355,8 +398,35 @@ class VoiceInputService : Service() {
             mainHandler.post {
                 if (!isCurrentCapture()) return@post
                 activeEngine?.let { engineProvider.reportEngineSuccess(it) }
+                val stats = captureStats
+                val resolvedRoute = stats.audioRoute.ifBlank { AudioRouteResolver.resolveCaptureRoute(null, this@VoiceInputService) }
+                val effectiveCapturedMs = maxOf(audioDurationMs, stats.capturedAudioDurationMs)
+                val (sampleRmsDb, sampleClipped) = computeRmsDbAndClip(audioSamples)
+
                 if (SelfEchoGuard.isSelfEcho(text, tts.lastSpokenText, tts.msSinceSpeechEnded(), tts.isSpeaking())) {
                     VoxynLogger.i("Dropped self-echo transcript: \"$text\"", "VOICE")
+                    diagnostics.recordUtterance(
+                        UtteranceDiagnosticRecord(
+                            id = diagnostics.nextUtteranceId(),
+                            sessionId = sessionId,
+                            timestampMs = System.currentTimeMillis(),
+                            engineName = engineName,
+                            listeningMode = modeAtStart.name,
+                            wakeResult = "SELF_ECHO",
+                            transcript = text,
+                            speakerOutcome = "SKIPPED",
+                            speakerScore = null,
+                            speakerThreshold = null,
+                            audioRoute = resolvedRoute,
+                            capturedAudioDurationMs = effectiveCapturedMs,
+                            vadAudioDurationMs = stats.vadAudioDurationMs,
+                            rmsEnergyDb = sampleRmsDb,
+                            isClipping = sampleClipped,
+                            asrLatencyMs = inferenceMs,
+                            rejectionReason = "Dropped self-echo overlapping TTS playback",
+                            accepted = false
+                        )
+                    )
                     islandSurfaceStore.clearCapture(captureId, message = modeStatusLabel())
                     activeCaptureId = null
                     releaseAndRearm(delayMs = VoxynConstants.MIC_SETTLE_MS)
@@ -366,34 +436,130 @@ class VoiceInputService : Service() {
                 islandSurfaceStore.setVoiceState(com.voxyn.overlay.IslandState.VERIFYING, "Verifying speaker")
                 val am = audioManager ?: (getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager)
                 val isMediaPlaying = am?.isMusicActive == true
-                val gateOutcome = coordinator.onSpeechResult(sessionId, text, audioDurationMs, audioSamples, isMediaPlaying)
+                diagnostics.recordTranscript(final = text, latencyMs = inferenceMs)
+                val gateOutcome = coordinator.onSpeechResult(
+                    sessionId = sessionId,
+                    transcript = text,
+                    audioDurationMs = effectiveCapturedMs,
+                    audioSamples = audioSamples,
+                    isMediaActive = isMediaPlaying,
+                    vadAudioDurationMs = stats.vadAudioDurationMs,
+                    audioRoute = resolvedRoute
+                )
                 val profiles = speakerProfileRepository.getAllProfiles()
+                val mediaGuardBlocked = (gateOutcome is com.voxyn.security.GateResult.Authorized) &&
+                    profiles.isEmpty() && isMediaPlaying && listeningMode == ListeningMode.ACTIVE && run {
+                    val decisionPreview = WakeModePolicy.evaluate(ListeningMode.STANDBY, text)
+                    !(decisionPreview !is WakeDecision.IgnoreInStandby ||
+                        (audioDurationMs >= 450L && computeRms(audioSamples) >= 320f))
+                }
+                val nonOwnerBlocked = (gateOutcome is com.voxyn.security.GateResult.Authorized) &&
+                    profiles.isNotEmpty() && !gateOutcome.isOwner
+
                 val isAuthorized = when (gateOutcome) {
                     is com.voxyn.security.GateResult.Authorized -> {
                         if (profiles.isNotEmpty()) {
                             gateOutcome.isOwner
-                        } else if (isMediaPlaying && listeningMode == ListeningMode.ACTIVE) {
-                            // Without an enrolled voice profile, guard against phone/TV media bleeding
-                            // into ACTIVE commands by requiring either an explicit wake prefix or clear speech.
-                            val decisionPreview = WakeModePolicy.evaluate(ListeningMode.STANDBY, text)
-                            decisionPreview !is WakeDecision.IgnoreInStandby ||
-                                (audioDurationMs >= 450L && computeRms(audioSamples) >= 320f)
                         } else {
-                            true
+                            !mediaGuardBlocked
                         }
                     }
                     else -> false
                 }
 
+                val decision = WakeModePolicy.evaluate(modeAtStart, text)
+                val wakeResultLabel = when (decision) {
+                    WakeDecision.IgnoreInStandby -> "IGNORE_IN_STANDBY"
+                    WakeDecision.WakeOnly -> "WAKE_ONLY"
+                    is WakeDecision.WakeAndExecute -> "WAKE_AND_EXECUTE"
+                    is WakeDecision.ExecuteActive -> "EXECUTE_ACTIVE"
+                    WakeDecision.EnterStandby -> "ENTER_STANDBY"
+                }
+
+                val gateScore = when (gateOutcome) {
+                    is com.voxyn.security.GateResult.Authorized -> gateOutcome.score
+                    is com.voxyn.security.GateResult.Denied -> gateOutcome.score
+                }
+                val gateThreshold = when (gateOutcome) {
+                    is com.voxyn.security.GateResult.Authorized -> gateOutcome.threshold
+                    is com.voxyn.security.GateResult.Denied -> gateOutcome.threshold
+                }
+                val speakerLabel = when (gateOutcome) {
+                    is com.voxyn.security.GateResult.Authorized ->
+                        if (profiles.isEmpty()) "GUEST_MODE (${gateOutcome.speakerName})"
+                        else "VERIFIED (${gateOutcome.speakerName}, owner=${gateOutcome.isOwner})"
+                    is com.voxyn.security.GateResult.Denied -> "DENIED (${gateOutcome.reason})"
+                }
+
                 if (!isAuthorized) {
-                    VoxynLogger.w("Voice command rejected or unverified speaker — silently dropping", "VOICE")
+                    val gateReason = when {
+                        gateOutcome is com.voxyn.security.GateResult.Denied ->
+                            "${gateOutcome.reason}: ${gateOutcome.userFeedback}"
+                        nonOwnerBlocked && gateOutcome is com.voxyn.security.GateResult.Authorized ->
+                            "Non-owner enrolled speaker blocked (${gateOutcome.speakerName})"
+                        mediaGuardBlocked ->
+                            "Blocked by active-media guard (short/low-energy utterance while media playing)"
+                        else -> "Speaker verification failed"
+                    }
+                    diagnostics.recordUtterance(
+                        UtteranceDiagnosticRecord(
+                            id = diagnostics.nextUtteranceId(),
+                            sessionId = sessionId,
+                            timestampMs = System.currentTimeMillis(),
+                            engineName = engineName,
+                            listeningMode = modeAtStart.name,
+                            wakeResult = "BLOCKED ($wakeResultLabel)",
+                            transcript = text,
+                            speakerOutcome = speakerLabel,
+                            speakerScore = gateScore,
+                            speakerThreshold = gateThreshold,
+                            audioRoute = resolvedRoute,
+                            capturedAudioDurationMs = effectiveCapturedMs,
+                            vadAudioDurationMs = stats.vadAudioDurationMs,
+                            rmsEnergyDb = sampleRmsDb,
+                            isClipping = sampleClipped,
+                            asrLatencyMs = inferenceMs,
+                            rejectionReason = gateReason,
+                            accepted = false
+                        )
+                    )
+                    VoxynLogger.w("Voice command rejected or unverified speaker ($gateReason)", "VOICE")
                     islandSurfaceStore.clearCapture(captureId, message = "Voice not verified")
                     activeCaptureId = null
                     releaseAndRearm(delayMs = VoxynConstants.MIC_SETTLE_MS)
                     return@post
                 }
 
-                when (val decision = WakeModePolicy.evaluate(listeningMode, text)) {
+                val isAccepted = decision !is WakeDecision.IgnoreInStandby
+                val rejectNote = if (decision is WakeDecision.IgnoreInStandby) {
+                    "Standby mode: wake phrase 'Hey VOXYN' not matched"
+                } else {
+                    ""
+                }
+                diagnostics.recordUtterance(
+                    UtteranceDiagnosticRecord(
+                        id = diagnostics.nextUtteranceId(),
+                        sessionId = sessionId,
+                        timestampMs = System.currentTimeMillis(),
+                        engineName = engineName,
+                        listeningMode = modeAtStart.name,
+                        wakeResult = wakeResultLabel,
+                        transcript = text,
+                        speakerOutcome = speakerLabel,
+                        speakerScore = gateScore,
+                        speakerThreshold = gateThreshold,
+                        audioRoute = resolvedRoute,
+                        capturedAudioDurationMs = effectiveCapturedMs,
+                        vadAudioDurationMs = stats.vadAudioDurationMs,
+                        rmsEnergyDb = sampleRmsDb,
+                        isClipping = sampleClipped,
+                        asrLatencyMs = inferenceMs,
+                        rejectionReason = rejectNote,
+                        accepted = isAccepted
+                    )
+                )
+
+                when (decision) {
                     WakeDecision.IgnoreInStandby -> {
                         VoxynLogger.i("Standby ignored utterance (waiting for 'Hey VOXYN'): \"$text\"", "VOICE")
                         islandSurfaceStore.clearCapture(captureId, message = modeStatusLabel())
@@ -434,6 +600,29 @@ class VoiceInputService : Service() {
             mainHandler.post {
                 if (!isCurrentCapture()) return@post
                 activeEngine?.let { engineProvider.reportEngineSuccess(it) }
+                val stats = captureStats
+                diagnostics.recordUtterance(
+                    UtteranceDiagnosticRecord(
+                        id = diagnostics.nextUtteranceId(),
+                        sessionId = sessionId,
+                        timestampMs = System.currentTimeMillis(),
+                        engineName = engineName,
+                        listeningMode = modeAtStart.name,
+                        wakeResult = "NO_SPEECH",
+                        transcript = "",
+                        speakerOutcome = "NOT_EVALUATED",
+                        speakerScore = null,
+                        speakerThreshold = null,
+                        audioRoute = stats.audioRoute.ifBlank { AudioRouteResolver.resolveCaptureRoute(null, this@VoiceInputService) },
+                        capturedAudioDurationMs = stats.capturedAudioDurationMs,
+                        vadAudioDurationMs = stats.vadAudioDurationMs,
+                        rmsEnergyDb = lastAudioLevelDb,
+                        isClipping = false,
+                        asrLatencyMs = 0L,
+                        rejectionReason = "Silence timeout / no speech recognized",
+                        accepted = false
+                    )
+                )
                 islandSurfaceStore.clearCapture(captureId, message = "No speech recognized")
                 activeCaptureId = null
                 handleSilence("no-speech")
@@ -445,6 +634,29 @@ class VoiceInputService : Service() {
             VoxynLogger.w("Command STT error: $message", "VOICE")
             mainHandler.post {
                 if (!isCurrentCapture()) return@post
+                val stats = captureStats
+                diagnostics.recordUtterance(
+                    UtteranceDiagnosticRecord(
+                        id = diagnostics.nextUtteranceId(),
+                        sessionId = sessionId,
+                        timestampMs = System.currentTimeMillis(),
+                        engineName = engineName,
+                        listeningMode = modeAtStart.name,
+                        wakeResult = "ERROR",
+                        transcript = "",
+                        speakerOutcome = "NOT_EVALUATED",
+                        speakerScore = null,
+                        speakerThreshold = null,
+                        audioRoute = stats.audioRoute.ifBlank { AudioRouteResolver.resolveCaptureRoute(null, this@VoiceInputService) },
+                        capturedAudioDurationMs = stats.capturedAudioDurationMs,
+                        vadAudioDurationMs = stats.vadAudioDurationMs,
+                        rmsEnergyDb = lastAudioLevelDb,
+                        isClipping = false,
+                        asrLatencyMs = 0L,
+                        rejectionReason = "Recognizer error: $message",
+                        accepted = false
+                    )
+                )
                 val current = activeEngine
                 if (current is SherpaParakeetRecognizer) {
                     engineProvider.reportEngineFailure(current, message)
@@ -462,7 +674,14 @@ class VoiceInputService : Service() {
                             }
                             releaseAudioEffects()
                             val fallback = engineProvider.getFallbackEngine()
-                            val fallbackListener = createEngineListener(sessionId, captureId, fallbackGeneration, mayShowPartial = false)
+                            val fallbackListener = createEngineListener(
+                                sessionId = sessionId,
+                                captureId = captureId,
+                                generation = fallbackGeneration,
+                                mayShowPartial = false,
+                                engineName = fallback::class.simpleName ?: "VoskFallback",
+                                modeAtStart = listeningMode
+                            )
                             activeEngine = fallback
                             VoxynLogger.i("Attempting in-session fallback to VoskCommandRecognizer after error: $message", "VOICE")
                             if (fallback.start(fallbackListener)) {

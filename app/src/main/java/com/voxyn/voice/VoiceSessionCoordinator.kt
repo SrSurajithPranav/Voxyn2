@@ -59,7 +59,9 @@ class VoiceSessionCoordinator(
         transcript: String,
         audioDurationMs: Long,
         audioSamples: ShortArray?,
-        isMediaActive: Boolean = false
+        isMediaActive: Boolean = false,
+        vadAudioDurationMs: Long? = null,
+        audioRoute: String? = null
     ): GateResult {
         if (sessionId != activeSessionId && activeSessionId.isNotEmpty()) {
             VoxynLogger.w("Session mismatch on speech result — ignoring", "COORDINATOR")
@@ -68,7 +70,7 @@ class VoiceSessionCoordinator(
 
         currentState.set(SessionState.VERIFYING)
         val (rmsDb, clipped) = measureAudioTelemetry(audioSamples)
-        diagnostics.recordAudioQuality(audioDurationMs, rmsDb, clipped)
+        diagnostics.recordAudioQuality(audioDurationMs, rmsDb, clipped, vadAudioDurationMs, audioRoute)
         diagnostics.recordTranscript(final = transcript)
         VoxynLogger.i("Session [$sessionId]: State -> VERIFYING", "COORDINATOR")
 
@@ -76,12 +78,22 @@ class VoiceSessionCoordinator(
         when (gateOutcome) {
             is GateResult.Authorized -> {
                 currentState.set(SessionState.PROCESSING)
-                diagnostics.recordSpeakerVerification("VERIFIED (${gateOutcome.speakerName})", true)
+                diagnostics.recordSpeakerVerification(
+                    result = "VERIFIED (${gateOutcome.speakerName})",
+                    authorized = true,
+                    score = gateOutcome.score,
+                    threshold = gateOutcome.threshold
+                )
                 VoxynLogger.i("Session [$sessionId]: State -> PROCESSING", "COORDINATOR")
             }
             is GateResult.Denied -> {
                 currentState.set(SessionState.ERROR)
-                diagnostics.recordSpeakerVerification("DENIED (${gateOutcome.reason})", false)
+                diagnostics.recordSpeakerVerification(
+                    result = "DENIED (${gateOutcome.reason})",
+                    authorized = false,
+                    score = gateOutcome.score,
+                    threshold = gateOutcome.threshold
+                )
                 diagnostics.recordFailure(gateOutcome.reason, false)
                 VoxynLogger.w("Session [$sessionId]: State -> ERROR (${gateOutcome.reason})", "COORDINATOR")
             }

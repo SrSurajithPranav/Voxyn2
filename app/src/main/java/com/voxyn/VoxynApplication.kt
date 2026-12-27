@@ -24,8 +24,7 @@ class VoxynApplication : Application() {
     override fun onCreate() {
         super.onCreate()
 
-        VoxynLogger.init()
-        VoxynLogger.initFileSink(this)
+        VoxynLogger.configure(isDebugBuild = BuildConfig.DEBUG, context = this)
         installCrashHandler()
 
         startKoin {

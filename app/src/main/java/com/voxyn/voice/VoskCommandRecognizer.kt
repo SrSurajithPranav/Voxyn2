@@ -186,6 +186,9 @@ class VoskCommandRecognizer(
         var finalText: String? = null
         var lastPartial = ""
         var consecutiveReadFailures = 0
+        var routeReported = false
+        var detectedAudioRoute = AudioRouteResolver.resolveCaptureRoute(record, modelProvider.permissionContext)
+        listener?.onCaptureStats(RecognitionCaptureStats(audioRoute = detectedAudioRoute, vadAudioDurationMs = null))
         val buffer = ShortArray(
             AudioRecord.getMinBufferSize(
                 SAMPLE_RATE,
@@ -206,6 +209,11 @@ class VoskCommandRecognizer(
                 continue
             }
             consecutiveReadFailures = 0
+            if (!routeReported) {
+                routeReported = true
+                detectedAudioRoute = AudioRouteResolver.resolveCaptureRoute(record, modelProvider.permissionContext)
+                listener?.onCaptureStats(RecognitionCaptureStats(audioRoute = detectedAudioRoute, vadAudioDurationMs = null))
+            }
             val now = System.currentTimeMillis()
 
             var energy = 0.0
@@ -269,10 +277,19 @@ class VoskCommandRecognizer(
                 }
             }
 
+            val capturedMs = (System.currentTimeMillis() - startTime).coerceAtLeast(capturedAudio.size * 1000L / SAMPLE_RATE)
+            listener?.onCaptureStats(
+                RecognitionCaptureStats(
+                    audioRoute = detectedAudioRoute,
+                    capturedAudioDurationMs = capturedMs,
+                    vadAudioDurationMs = null
+                )
+            )
+
             val best = finalText ?: lastPartial.takeIf { it.isNotEmpty() }
             val meaningful = best?.replace("[unk]", "")?.trim()
             if (!meaningful.isNullOrBlank()) {
-                val duration = System.currentTimeMillis() - startTime
+                val duration = capturedAudio.size * 1000L / SAMPLE_RATE
                 val samples = ShortArray(capturedAudio.size) { capturedAudio[it] }
                 VoxynLogger.i("ASR: transcript = \"$meaningful\"", "ASR")
                 listener?.onResult(meaningful, duration, 0L, samples)
@@ -283,6 +300,13 @@ class VoskCommandRecognizer(
             throw e
         } catch (e: Exception) {
             VoxynLogger.e("ASR: Vosk capture failed: ${e.message}", tag = "ASR")
+            listener?.onCaptureStats(
+                RecognitionCaptureStats(
+                    audioRoute = AudioRouteResolver.resolveCaptureRoute(record, modelProvider.permissionContext),
+                    capturedAudioDurationMs = 0L,
+                    vadAudioDurationMs = null
+                )
+            )
             listener?.onError(e.message ?: "Vosk capture failed")
         } finally {
             isRunning = false

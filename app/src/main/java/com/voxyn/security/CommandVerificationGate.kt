@@ -12,12 +12,16 @@ sealed class GateResult {
         val speakerName: String,
         val isOwner: Boolean,
         val source: InputSource,
-        val confidence: Float = 1.0f
+        val confidence: Float = 1.0f,
+        val score: Float? = null,
+        val threshold: Float? = null
     ) : GateResult()
 
     data class Denied(
         val reason: String,
-        val userFeedback: String
+        val userFeedback: String,
+        val score: Float? = null,
+        val threshold: Float? = null
     ) : GateResult()
 }
 
@@ -65,14 +69,18 @@ class CommandVerificationGate(
                     speakerName = outcome.profile.name,
                     isOwner = outcome.profile.isOwner,
                     source = InputSource.VOICE,
-                    confidence = outcome.similarity
+                    confidence = outcome.similarity,
+                    score = outcome.similarity,
+                    threshold = outcome.threshold
                 )
             }
             is VerificationResult.RejectedUnknownSpeaker -> {
                 VoxynLogger.w("Gate: Voice command rejected — unknown speaker", "GATE")
                 return GateResult.Denied(
                     reason = "UNKNOWN_SPEAKER",
-                    userFeedback = "Voice not recognized. Only enrolled speakers can issue commands."
+                    userFeedback = "Voice not recognized. Only enrolled speakers can issue commands.",
+                    score = outcome.bestSimilarity,
+                    threshold = outcome.threshold
                 )
             }
             is VerificationResult.NoProfilesEnrolled -> {
@@ -81,7 +89,9 @@ class CommandVerificationGate(
                     speakerName = "Guest",
                     isOwner = false,
                     source = InputSource.VOICE,
-                    confidence = 0.6f
+                    confidence = 0.6f,
+                    score = null,
+                    threshold = null
                 )
             }
             is VerificationResult.PoorAudioQuality -> {
