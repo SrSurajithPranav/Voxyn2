@@ -242,19 +242,17 @@ Current modules include:
 # Completed Features
 
 ✓ Two-stage continuous voice-listening foreground service (lightweight Vosk standby wake detection for `"Hey VOXYN"` → Parakeet INT8 active command listening, pause/resume from HUD or `"turn off"`)
-✓ Parakeet multi-segment utterance aggregation with live interim `onPartial` transcripts and automatic cooldown recovery from Vosk fallback
+✓ Parakeet multi-segment VAD utterance aggregation with live interim `onPartial` transcripts and exponential cooldown recovery (`30s..300s`)
 ✓ Single-owner HAL hardware audio effects (`AEC`/`NS`/`AGC`) via `onAudioSessionReady`
-✓ Utterance-tracked Text-to-Speech (TTS) with `SelfEchoGuard`
-✓ Context-scoped speech normalizer (avoids global mutation of ordinary prose) with rhotacism & phonetic alias rules
-✓ Full-frame DFT (`step = 1`) 32-dim MFCC SpeakerVerifier v2 with legacy v1 re-enrollment upgrade prompt
-✓ CapabilityRegistry with 10 capabilities including Pilot multi-step agent with screen-transition verification
-✓ Natural multi-turn conversation session
-✓ World time & OSM driving / geocoded distance routing
-✓ Contact lookup & phone dialer
-✓ WhatsApp composition pre-filled & SMS auto-send with confirmation
-✓ Camera intent hand-off with `CAMERA` runtime-permission checks & honest `Unverified` reporting
-✓ Explicit persistent memory repository
-✓ Adaptive notch-wrapping & pushable Dynamic Island HUD with Pet companion
+✓ Utterance-tracked Text-to-Speech (TTS) with `SelfEchoGuard` and optional `HttpVoiceServerClient` (localhost Piper/Kokoro/VoiceStudio WAV synthesis)
+✓ Context-scoped speech normalizer with rhotacism & phonetic alias rules
+✓ Full-frame DFT (`step = 1`) 32-dim MFCC SpeakerVerifier v2 with legacy v1 re-enrollment alerts
+✓ CapabilityRegistry + `CapabilityValidator` SDK checks with 10 hardened capabilities (real post-condition verification for volume, torch, brightness, battery saver, location, airplane mode, foreground packages, and OSM leg distances)
+✓ Resumable multi-turn `PilotAgentEngine` (`PausedPilotSession` + unified confirmation + offline deterministic step fallback + live Island step telemetry)
+✓ Multimodal `ScreenVisionAnalyzer` backed by free-tier BYOK `GeminiVisionProvider`, API 30+ Accessibility screenshots (banking/UPI excluded), redacted text fallback, and image `ACTION_SEND` share analysis
+✓ Persisted `LearnedCommandStore`, `ContextualMemoryExtractor` (privacy toggle), `MemoryPrivacyDialog` UI, spoken contact alias learning, `MorningBriefingBuilder` + `StudyScheduleHelper`, and multi-source web synthesis
+✓ Adaptive Dynamic Island HUD with editable transcripts, clickable web source/freshness cards, live confirmation countdowns, real `NetworkCallback` sync, and persisted Pet companion XP/streaks
+✓ Clean-room `LanNsdMeshTransport` (`_voxyn._tcp.` AES-GCM encrypted LAN peer relay) and opt-in `GestureListenerService` (`SensorManager` shake-to-wake / flip-face-down standby)
 
 ---
 
@@ -262,12 +260,13 @@ Current modules include:
 
 Current implementation does not yet support:
 
-1. **WhatsApp auto-send without user interaction**: WhatsApp has no public background sending API without Accessibility UI automation. VOXYN safely opens the WhatsApp conversation with recipient and message pre-filled for 1-tap send (SMS supports automated dispatch after confirmation in the `powerUser` flavor; `playSafe` flavor uses compose handoff).
-2. **WhatsApp group background dispatch**: Group messaging is routed and prepared but explicitly unsupported due to public platform constraints.
-3. **Initial Offline Model Download**: On a clean installation with no existing local backup in `/Download/VoxynAI/`, VOXYN downloads ~1.2 GB of INT8 models (Parakeet ASR + Gemma LLM) before fully offline neural execution; on subsequent installs it restores automatically from local storage.
-4. **Dedicated background camera capture**: Android 14+ restricts while-in-use camera access from a background process. VOXYN uses a visible system-camera hand-off and reports it as `Unverified`.
+1. **WhatsApp auto-send without user interaction**: WhatsApp has no public background sending API without Accessibility UI automation. VOXYN safely opens the WhatsApp conversation pre-filled (and can assist step-by-step via interactive Pilot approval) while SMS supports confirmed automated dispatch in the `powerUser` flavor (`playSafe` flavor uses compose handoff).
+2. **WhatsApp group background dispatch**: Group messaging is routed cleanly as an explicit unsupported seam due to public platform constraints.
+3. **Initial Offline Model Download**: On a clean installation with no local backup in `/Download/VoxynAI/`, VOXYN downloads ~1.2 GB of INT8 models (Parakeet ASR + Gemma LLM) before fully offline neural execution; subsequent installs restore automatically.
+4. **Dedicated background camera capture**: Android 14+ restricts while-in-use camera access from background services. VOXYN uses a visible system-camera handoff and reports it honestly as `Unverified`.
 5. **Android 14+ Post-Reboot FGS Start**: Android 14+ (including Android 16 / OnePlus Nord 5) forbids launching a `microphone` foreground service directly from `BOOT_COMPLETED`. `BootReceiver` posts a tap-to-resume notification on API 34+.
-6. **Workspace SDK Level**: `compileSdk`/`targetSdk` is 34 (matching the CI and workspace SDK 34 toolchain) while preserving runtime Android 16 / SDK 36 compatibility.
+6. **Hardware Biometric Speaker Verification & Cross-Device Mesh**: Speaker verification uses custom 32-dim MFCC v2 cosine similarity (not yet a neural anti-spoof embedding model like WeSpeaker) and should be treated as an auxiliary safety signal alongside explicit approvals; `LanNsdMeshTransport` requires both peers on the same Wi-Fi/hotspot LAN (`_voxyn._tcp.`).
+7. **Workspace SDK Level**: `compileSdk`/`targetSdk` is 34 (matching the CI and workspace SDK 34 toolchain) while preserving runtime Android 16 / SDK 36 compatibility.
 
 ---
 
@@ -311,6 +310,14 @@ Current implementation does not yet support:
 - Upgraded `IslandExpandedPanel` with inline **Edit / Type** transcript correction (`"Run"` submits edited command), live `Pilot Execution` step indicator (`plannerStepText`), clickable **Web Source** card showing source name, relative freshness, and link launch, plus a live confirmation countdown timer.
 - Wired real `ConnectivityManager.NetworkCallback` updates in `OverlayService` to keep `PetStateBridge.setNetworkAvailable` synced with live network changes.
 - Added persisted companion care progression (`bondXp`, `bondLevel`, `streakDays`, `completedTasksCount`, `lastCareDayEpochDay`) in `PetPreferencesRepository` and `PetWardrobeConfig` with backward-compatible DataStore defaults, surfaced inside `PetInteractiveStage` and incremented solely on genuine pet taps and verified voice task completions (`VoxynEngine.learn`).
+
+### Stabilization Update — December 2026 (Batch 6: Ecosystem, SDK & Release Readiness)
+
+- Added `CapabilityValidator` and `CapabilityRegistry.validateAll()` health checks surfaced in `VoxynViewModel.exportDiagnosticReport()`.
+- Implemented `HttpVoiceServerClient` backing `ExternalVoiceServerClient` (localhost Piper/Kokoro/VoiceStudio `/v1/audio/speech` + `/synthesize` WAV synthesis and `AudioTrack` playback; updated `network_security_config.xml` to permit `localhost` alongside `127.0.0.1`).
+- Implemented `LanNsdMeshTransport` backing `OfflineMeshTransport` using Android `NsdManager` (`_voxyn._tcp.`) and AES-256-GCM encrypted `MeshPacket` TCP transport.
+- Implemented accelerometer-based `GestureListenerService` (`AccelerometerGestureDetector`: double-peak shake-to-wake + face-down flip-to-standby with hysteresis cooldowns).
+- Bumped `versionCode = 31`, `versionName = "1.0.30"`.
 
 ---
 

@@ -626,6 +626,17 @@ Remaining communication work:
 
 - WhatsApp group messaging (needs a reliable public mechanism; currently an explicit unsupported seam)
 
+## Audit & Roadmap Execution — December 2026 (Phases 1–6 Complete in Codebase)
+
+1. ✓ **Phase 1 (Voice Reliability & Security Migration)**: Two-stage Vosk standby + Parakeet active listening, multi-segment utterance aggregation, cooldown recovery, context-scoped `SpeechNormalizer`, `WakeModePolicy` hardening, full-frame MFCC v2 + UI migration alerts, unified HAL `AudioEffect` ownership, and `VoiceSessionCoordinator` dBFS telemetry.
+2. ✓ **Phase 2 (Execution Reliability & Unified Confirmations)**: Post-condition verification across `SystemCapability` & `AppCapability`, persistent contact aliases, flavor-gated confirmed SMS dispatch, `NavigationCapability` road distance estimation, and unified `IslandApprovalRequest` confirmations with read-back.
+3. ✓ **Phase 3 (Intelligence, Context & Memory)**: Persisted `LearnedCommandStore`, `ContextualMemoryExtractor` privacy toggle & `MemoryPrivacyDialog`, `ContextEngine` enrichment, `MorningBriefingBuilder` + `StudyScheduleHelper` daily briefings, and parallel multi-source web synthesis.
+4. ✓ **Phase 4 (Autonomous Pilot & Multimodal Vision)**: Resumable `PausedPilotSession` continuation, offline deterministic Pilot step planner, BYOK `GeminiVisionProvider`, API 30+ `VoxynAccessibilityService` screenshot QA, and `ACTION_SEND` image sharing.
+5. ✓ **Phase 5 (Dynamic Island & Pet Ecosystem)**: Inline transcript correction, clickable web provenance cards, live Pilot progress/approval countdowns, real `ConnectivityManager.NetworkCallback`, and persisted Pet XP/streak progression.
+6. ✓ **Phase 6 (SDK, Mesh, VoiceStudio & Gestures)**: `CapabilityValidator` SDK diagnostics, `HttpVoiceServerClient` local TTS bridge, AES-GCM `LanNsdMeshTransport`, accelerometer `GestureListenerService`, and `versionCode = 31` (`1.0.30`).
+
+*Note: Real-device runtime checks on OnePlus Nord 5 (`CPH2707`, Android 16) remain recommended for hardware microphone/torch/accessibility/NSD verification after installing the build.*
+
 The current engineering priority is:
 
 1. Capability Architecture

@@ -30,4 +30,6 @@ class CapabilityRegistry(capabilities: List<Capability>) {
     fun all(): List<Capability> = capabilitiesByAction.values.distinct()
 
     fun supportedActions(): Set<String> = capabilitiesByAction.keys
+
+    fun validateAll(): CapabilityValidationReport = CapabilityValidator.validateAll(all())
 }

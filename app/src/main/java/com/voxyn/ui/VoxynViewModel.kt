@@ -52,7 +52,8 @@ class VoxynViewModel(
     private val secureKeyStore: com.voxyn.security.SecureKeyStore? = null,
     private val memoryRepository: com.voxyn.memory.MemoryRepository? = null,
     private val learnedCommandStore: com.voxyn.memory.LearnedCommandStore? = null,
-    private val screenVisionAnalyzer: com.voxyn.vision.ScreenVisionAnalyzer? = null
+    private val screenVisionAnalyzer: com.voxyn.vision.ScreenVisionAnalyzer? = null,
+    private val capabilityRegistry: com.voxyn.execution.CapabilityRegistry? = null
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(VoxynUiState())
@@ -223,8 +224,18 @@ class VoxynViewModel(
         return nextVoice
     }
 
-    fun exportDiagnosticReport(): String =
-        diagnostics?.exportSanitizedReport() ?: "Diagnostics not initialized"
+    fun exportDiagnosticReport(): String {
+        val base = diagnostics?.exportSanitizedReport() ?: "Diagnostics not initialized"
+        val sdkReport = capabilityRegistry?.validateAll() ?: return base
+        val sdkSummary = buildString {
+            appendLine()
+            appendLine("--- Capability SDK Health ---")
+            appendLine("validated=${sdkReport.validatedCount} healthy=${sdkReport.isHealthy} actions=${capabilityRegistry.supportedActions().size}")
+            if (sdkReport.warnings.isNotEmpty()) appendLine("warnings=${sdkReport.warnings.joinToString("; ")}")
+            if (sdkReport.errors.isNotEmpty()) appendLine("errors=${sdkReport.errors.joinToString("; ")}")
+        }
+        return base + sdkSummary
+    }
 
     fun refreshProfiles() {
         _enrolledProfiles.value = speakerRepo?.getAllProfiles() ?: emptyList()

@@ -285,6 +285,23 @@ val appModule = module {
         )
     }
 
+    // ─── Ecosystem (VoiceServer, Mesh, Capability SDK Health) ─────────────────
+    single<com.voxyn.voice.ExternalVoiceServerClient> {
+        val prefs = get<MemoryRepository>()
+        var cachedUrl = "http://127.0.0.1:8880"
+        get<CoroutineScope>().launch(Dispatchers.IO) {
+            prefs.getPreference("voice_server_url")?.takeIf { it.isNotBlank() }?.let { cachedUrl = it }
+        }
+        com.voxyn.voice.HttpVoiceServerClient(baseUrlProvider = { cachedUrl })
+    }
+    single<com.voxyn.mesh.OfflineMeshTransport> {
+        com.voxyn.mesh.LanNsdMeshTransport(
+            context = androidContext(),
+            localPeerId = android.os.Build.MODEL.replace(Regex("[^A-Za-z0-9]"), "").ifBlank { "voxyn" },
+            localDisplayName = "VOXYN ${android.os.Build.MODEL}"
+        )
+    }
+
     // ─── UI ────────────────────────────────────────────────────────────────────
     viewModel {
         VoxynViewModel(
@@ -298,7 +315,8 @@ val appModule = module {
             secureKeyStore = get(),
             memoryRepository = get(),
             learnedCommandStore = get(),
-            screenVisionAnalyzer = get()
+            screenVisionAnalyzer = get(),
+            capabilityRegistry = get()
         )
     }
 }
