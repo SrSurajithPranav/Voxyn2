@@ -51,7 +51,8 @@ class VoxynViewModel(
     private val enrollmentManager: VoiceEnrollmentManager? = null,
     private val secureKeyStore: com.voxyn.security.SecureKeyStore? = null,
     private val memoryRepository: com.voxyn.memory.MemoryRepository? = null,
-    private val learnedCommandStore: com.voxyn.memory.LearnedCommandStore? = null
+    private val learnedCommandStore: com.voxyn.memory.LearnedCommandStore? = null,
+    private val screenVisionAnalyzer: com.voxyn.vision.ScreenVisionAnalyzer? = null
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(VoxynUiState())
@@ -473,6 +474,26 @@ class VoxynViewModel(
             }
             _localAi.update {
                 it.copy(downloading = false, modelPresent = outcome.ok, message = outcome.message)
+            }
+        }
+    }
+
+    fun analyzeSharedImage(
+        imageBytes: ByteArray,
+        mimeType: String,
+        prompt: String = "Describe this image concisely for the user."
+    ) {
+        val analyzer = screenVisionAnalyzer ?: return
+        viewModelScope.launch {
+            _state.update { it.copy(isRunning = true, logs = it.logs + "👁 Analyzing shared image...") }
+            val result = analyzer.analyzeImageBytes(imageBytes, mimeType, prompt)
+            val answer = result?.answer ?: "Could not analyze this image."
+            tts?.speak(answer)
+            _state.update {
+                it.copy(
+                    isRunning = false,
+                    logs = it.logs + "👁 ${result?.source ?: "Vision"}: $answer"
+                )
             }
         }
     }

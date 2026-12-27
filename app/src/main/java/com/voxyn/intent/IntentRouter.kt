@@ -139,6 +139,11 @@ class IntentRouter {
             Regex("^(?:turn\\s+on|enable|start)\\s+(?:the\\s+)?(?:battery|power)\\s+(?:saver|saving)(?:\\s+mode)?$", RegexOption.IGNORE_CASE)
         )),
 
+        IntentDef("ANALYZE_SCREEN", 0.95f, listOf(
+            Regex("^(?:analyze|describe|inspect|explain)\\s+(?:the\\s+|my\\s+)?screen$", RegexOption.IGNORE_CASE),
+            Regex("^(?:what\\s+do\\s+you\\s+see|look\\s+at\\s+(?:the\\s+|my\\s+)?screen)$", RegexOption.IGNORE_CASE)
+        )),
+
         IntentDef("READ_SCREEN", 0.94f, listOf(
             Regex("^(?:what(?:'s|\\s+is)\\s+on\\s+(?:my\\s+)?screen|read\\s+(?:the\\s+|my\\s+)?screen|summarize\\s+(?:the\\s+|my\\s+)?screen)$", RegexOption.IGNORE_CASE)
         )),

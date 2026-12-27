@@ -87,7 +87,8 @@ class VoxynEngine(
     private val todoRepository: com.voxyn.overlay.IslandTodoRepository? = null,
     private val activityRepository: com.voxyn.overlay.IslandActivityRepository? = null,
     private val weatherProvider: com.voxyn.web.WeatherProvider? = null,
-    private val newsProvider: com.voxyn.web.NewsSearchProvider? = null
+    private val newsProvider: com.voxyn.web.NewsSearchProvider? = null,
+    private val pilotAgent: com.voxyn.execution.PilotAgentEngine? = null
 ) {
     private val _events = MutableSharedFlow<PipelineEvent>(extraBufferCapacity = 64)
     val events: SharedFlow<PipelineEvent> = _events
@@ -96,6 +97,7 @@ class VoxynEngine(
     private var pendingInput : String? = null
     @Volatile private var lastPerceivedInput : String? = null
     private var pendingIntent : IntentResult? = null
+    @Volatile private var pendingPilotApproval : Boolean = false
     private var pendingConfirmationExpiresAtMs : Long = 0L
     private var pendingClarification : ContactClarificationState? = null
     private var pendingDraft : MessageDraftState? = null
@@ -130,6 +132,7 @@ class VoxynEngine(
         pendingInput = null
         lastPerceivedInput = null
         pendingIntent = null
+        pendingPilotApproval = false
         pendingConfirmationExpiresAtMs = 0L
         pendingClarification = null
         pendingDraft = null
@@ -144,6 +147,23 @@ class VoxynEngine(
 
     @Synchronized
     fun resolvePendingApproval(approved: Boolean) {
+        if (pendingPilotApproval) {
+            pendingPilotApproval = false
+            pendingConfirmationExpiresAtMs = 0L
+            val gen = ++pipelineGen
+            islandSurfaceStore?.beginPipeline(gen)
+            islandSurfaceStore?.setPendingApproval(null, gen)
+            activeJob?.cancel()
+            processing = true
+            activeJob = scope.launch(PipelineGenerationElement(gen)) {
+                try {
+                    runPilotApproval(approved)
+                } finally {
+                    if (gen == pipelineGen) processing = false
+                }
+            }
+            return
+        }
         if (pendingIntent == null) {
             islandSurfaceStore?.setPendingApproval(null, pipelineGen)
             return
@@ -181,6 +201,20 @@ class VoxynEngine(
         setOverlay("THINKING")
 
         // ─── Pending conversational flows (confirmation / clarification / draft) ─
+        if (pendingPilotApproval) {
+            when {
+                isYesVariant(perceived) -> {
+                    pendingPilotApproval = false
+                    runPilotApproval(true)
+                    return
+                }
+                isNoVariant(perceived) -> {
+                    pendingPilotApproval = false
+                    runPilotApproval(false)
+                    return
+                }
+            }
+        }
         if (pendingIntent != null) {
             if (pendingConfirmationExpiresAtMs > 0L && System.currentTimeMillis() > pendingConfirmationExpiresAtMs) {
                 expirePendingConfirmation()
@@ -403,10 +437,22 @@ class VoxynEngine(
             pipelineGenerationContext.get()
         )
 
+        val stepOutput = executed.steps.lastOrNull()?.result?.takeIf { it.isNotBlank() }
+        if (intent.action == "PILOT_GOAL" && pilotAgent?.hasPausedSession() == true) {
+            pendingPilotApproval = true
+            pendingConfirmationExpiresAtMs = System.currentTimeMillis() + IslandApprovalRequest.DEFAULT_TIMEOUT_MS
+            val promptText = pilotAgent.currentApprovalSummary() ?: "Confirm Pilot action?"
+            setOverlay("CONFIRMATION", promptText)
+            val speech = stepOutput ?: promptText
+            tts.speak(speech)
+            conversationSession.updateLastTurn(intent.action, speech)
+            emit(PipelineEvent.ConfirmationRequired(intent))
+            return
+        }
+
         val isSuccess = outcome is VerificationOutcome.Success || outcome is VerificationOutcome.Unverified
         setOverlay(if (isSuccess) "SUCCESS" else "ERROR", if (outcome == VerificationOutcome.Success) "Completed" else if (outcome == VerificationOutcome.Unverified) "Opened" else "Failed")
 
-        val stepOutput = executed.steps.lastOrNull()?.result?.takeIf { it.isNotBlank() }
         val speech = when {
             intent.action in RESULT_SPEECH_ACTIONS && stepOutput != null -> stepOutput
             outcome == VerificationOutcome.Success -> claudeSpeak ?: friendlySuccess(intent.action, intent.params, outcome)
@@ -433,6 +479,41 @@ class VoxynEngine(
     }
 
     // ─── Confirmation (yes / no) ───────────────────────────────────────
+
+    private suspend fun runPilotApproval(approved: Boolean) {
+        val agent = pilotAgent
+        if (agent == null) {
+            setOverlay("IDLE")
+            emit(PipelineEvent.PipelineComplete)
+            return
+        }
+        setOverlay(if (approved) "EXECUTING" else "IDLE", if (approved) "Resuming Pilot" else "Pilot cancelled")
+        val res = agent.resumeAfterApproval(approved)
+        if (agent.hasPausedSession()) {
+            pendingPilotApproval = true
+            pendingConfirmationExpiresAtMs = System.currentTimeMillis() + IslandApprovalRequest.DEFAULT_TIMEOUT_MS
+            val msg = (res as? PhaseResult.Success)?.value ?: agent.currentApprovalSummary() ?: "Confirm next Pilot step?"
+            setOverlay("CONFIRMATION", agent.currentApprovalSummary() ?: msg)
+            tts.speak(msg)
+            emit(PipelineEvent.ConfirmationRequired(IntentResult("PILOT_GOAL", emptyMap(), 1.0f, msg)))
+            return
+        }
+        val speech = when (res) {
+            is PhaseResult.Success -> {
+                setOverlay("SUCCESS", "Completed")
+                res.value
+            }
+            is PhaseResult.Failure -> {
+                setOverlay("ERROR", "Failed")
+                res.error
+            }
+        }
+        tts.speak(speech)
+        conversationSession.updateLastTurn("PILOT_GOAL", speech)
+        emit(PipelineEvent.PipelineComplete)
+        delay(800L)
+        setOverlay("IDLE")
+    }
 
     private suspend fun runConfirmedIntent() {
         val intent = pendingIntent ?: return
@@ -462,6 +543,7 @@ class VoxynEngine(
 
     private fun expirePendingConfirmation() {
         pendingIntent = null
+        pendingPilotApproval = false
         pendingInput = null
         pendingConfirmationExpiresAtMs = 0L
         islandSurfaceStore?.setPendingApproval(null, pipelineGen)
@@ -1520,7 +1602,8 @@ class VoxynEngine(
         )
         private val CONTACT_INTENTS = setOf("CALL_CONTACT", "SEND_MESSAGE", "SEND_WHATSAPP_MESSAGE")
         private val RESULT_SPEECH_ACTIONS = setOf(
-            "BATTERY_STATUS", "CONTACT_LOOKUP", "MAPS_DISTANCE", "PLAN_MULTI_STOP", "PILOT_GOAL"
+            "BATTERY_STATUS", "CONTACT_LOOKUP", "MAPS_DISTANCE", "PLAN_MULTI_STOP",
+            "PILOT_GOAL", "READ_SCREEN", "ANALYZE_SCREEN"
         )
         private val APP_SWITCHING_ACTIONS = setOf(
             "OPEN_APP", "NAVIGATE", "GOOGLE_SEARCH", "MAPS_DISTANCE",

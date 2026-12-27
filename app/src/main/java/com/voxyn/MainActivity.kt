@@ -84,6 +84,54 @@ class MainActivity : ComponentActivity() {
         }
 
         requestPermissions()
+        handleIncomingIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_SEND) return
+        val mime = intent.type.orEmpty()
+        if (!mime.startsWith("image/")) return
+        @Suppress("DEPRECATION")
+        val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        } else {
+            intent.getParcelableExtra(Intent.EXTRA_STREAM)
+        } ?: return
+
+        Thread {
+            runCatching {
+                val bytes = contentResolver.openInputStream(uri)?.use { stream ->
+                    val buffer = java.io.ByteArrayOutputStream()
+                    val chunk = ByteArray(8192)
+                    var total = 0
+                    while (true) {
+                        val read = stream.read(chunk)
+                        if (read <= 0) break
+                        total += read
+                        if (total > com.voxyn.vision.GeminiVisionProvider.MAX_IMAGE_BYTES) {
+                            return@use null
+                        }
+                        buffer.write(chunk, 0, read)
+                    }
+                    buffer.toByteArray()
+                }
+                if (bytes != null && bytes.isNotEmpty()) {
+                    uiViewModel.analyzeSharedImage(bytes, mime)
+                } else {
+                    runOnUiThread {
+                        Toast.makeText(this, "Shared image is empty or exceeds 4 MB limit", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }.onFailure {
+                VoxynLogger.w("Could not read shared image: ${it.message}", "MAIN")
+            }
+        }.start()
     }
 
     override fun onResume() {

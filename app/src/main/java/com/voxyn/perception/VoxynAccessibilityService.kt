@@ -344,4 +344,80 @@ class VoxynAccessibilityService : AccessibilityService() {
             collectSnapshotNodes(child, out, maxNodes)
         }
     }
+
+    /**
+     * Captures a scaled-down JPEG screenshot of the current display on Android 11+ (API 30+),
+     * refusing capture inside blocked banking/UPI/password apps.
+     */
+    suspend fun captureScreenJpegBytes(maxDimensionPx: Int = 960): ByteArray? {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R) return null
+        val pkg = rootInActiveWindow?.packageName?.toString()
+        if (com.voxyn.security.SensitiveScreenGuard.isBlockedAutomationPackage(pkg)) {
+            VoxynLogger.w("A11Y: Refused screenshot inside sensitive app: $pkg", "A11Y")
+            return null
+        }
+        return kotlinx.coroutines.withTimeoutOrNull(4_000L) {
+            kotlinx.coroutines.suspendCancellableCoroutine<ByteArray?> { cont ->
+                runCatching {
+                    takeScreenshot(
+                        android.view.Display.DEFAULT_DISPLAY,
+                        mainExecutor,
+                        object : TakeScreenshotCallback {
+                            override fun onSuccess(screenshot: ScreenshotResult) {
+                                val bytes = encodeScreenshotToJpeg(screenshot, maxDimensionPx)
+                                if (cont.isActive) {
+                                    cont.resumeWith(Result.success(bytes))
+                                }
+                            }
+
+                            override fun onFailure(errorCode: Int) {
+                                VoxynLogger.w("A11Y takeScreenshot failed errorCode=$errorCode", "A11Y")
+                                if (cont.isActive) {
+                                    cont.resumeWith(Result.success(null))
+                                }
+                            }
+                        }
+                    )
+                }.onFailure {
+                    if (cont.isActive) {
+                        cont.resumeWith(Result.success(null))
+                    }
+                }
+            }
+        }
+    }
+
+    private fun encodeScreenshotToJpeg(
+        screenshot: ScreenshotResult,
+        maxDimensionPx: Int
+    ): ByteArray? {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R) return null
+        return runCatching {
+            screenshot.hardwareBuffer.use { hb ->
+                val hwBitmap = android.graphics.Bitmap.wrapHardwareBuffer(hb, screenshot.colorSpace)
+                    ?: return null
+                val soft = hwBitmap.copy(android.graphics.Bitmap.Config.ARGB_8888, false)
+                hwBitmap.recycle()
+                if (soft == null) return null
+                val w = soft.width
+                val h = soft.height
+                val scale = minOf(1f, maxDimensionPx.toFloat() / maxOf(w, h).coerceAtLeast(1))
+                val outBitmap = if (scale < 0.99f) {
+                    android.graphics.Bitmap.createScaledBitmap(
+                        soft,
+                        (w * scale).toInt().coerceAtLeast(1),
+                        (h * scale).toInt().coerceAtLeast(1),
+                        true
+                    ).also { soft.recycle() }
+                } else {
+                    soft
+                }
+                java.io.ByteArrayOutputStream().use { baos ->
+                    outBitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 78, baos)
+                    outBitmap.recycle()
+                    baos.toByteArray()
+                }
+            }
+        }.getOrNull()
+    }
 }

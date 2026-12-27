@@ -299,6 +299,13 @@ Current implementation does not yet support:
 - Integrated `MorningBriefingBuilder` + `StudyScheduleHelper` + todos + reminders + weather/news signals for `"morning briefing"` / `"daily briefing"` and deadline queries.
 - Upgraded `HybridGeneralResolver` with parallel DuckDuckGo + Wikipedia web synthesis and provenance updates (`lastSourceTitle`/`lastSourceUrl`/`lastRetrievedAtMs`) pushed to `IslandSurfaceStore`.
 
+### Stabilization Update — December 2026 (Batch 4: Autonomous Pilot & Multimodal Vision)
+
+- Added resumable `PausedPilotSession` state and `resumeAfterApproval` continuation in `PilotAgentEngine` synced with `VoxynEngine.resolvePendingApproval` and `IslandApprovalRequest` (approving via voice `"yes"` or Dynamic Island **Confirm** executes the paused step and resumes the loop).
+- Added a deterministic `planOfflineStep` fallback planner inside `PilotAgentEngine` (supporting Maps multi-stop routes, direct taps, scroll/back/home, and app launches when offline or without cloud API keys) plus live `plannerStepText` telemetry to `IslandSurfaceStore`.
+- Implemented free-tier BYOK `GeminiVisionProvider` (`gemini-2.0-flash:generateContent`) and `ScreenVisionAnalyzer` behind `VisionProvider`, backed by API 30+ `VoxynAccessibilityService.captureScreenJpegBytes()` (guarded by `SensitiveScreenGuard`) with redacted Accessibility text fallback when offline or unconfigured.
+- Added `"ANALYZE_SCREEN"` intent routing and `ACTION_SEND` (`image/*`) share support in `MainActivity` + `VoxynViewModel.analyzeSharedImage`.
+
 ---
 
 # Before Every Commit

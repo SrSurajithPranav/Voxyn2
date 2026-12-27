@@ -27,6 +27,7 @@ data class IslandSurfaceState(
     val lastSourceTitle: String? = null,
     val lastSourceUrl: String? = null,
     val lastRetrievedAtMs: Long? = null,
+    val plannerStepText: String? = null,
     val pendingApproval: IslandApprovalRequest? = null,
     val transcriptionUnavailable: Boolean = false,
     val batteryPercent: Int? = null,
@@ -136,9 +137,16 @@ class IslandSurfaceStore(
                 voiceState = state,
                 label = nextLabel,
                 partialTranscript = if (state == IslandState.LISTENING || state == IslandState.IDLE) "" else current.partialTranscript,
-                pendingApproval = if (state == IslandState.IDLE || state == IslandState.SUCCESS) null else current.pendingApproval
+                pendingApproval = if (state == IslandState.IDLE || state == IslandState.SUCCESS) null else current.pendingApproval,
+                plannerStepText = if (state == IslandState.IDLE || state == IslandState.SUCCESS || state == IslandState.ERROR) null else current.plannerStepText
             )
         }
+        return true
+    }
+
+    @Synchronized
+    fun setPilotProgress(stepText: String?): Boolean {
+        _state.update { it.copy(plannerStepText = stepText?.take(140)) }
         return true
     }
 

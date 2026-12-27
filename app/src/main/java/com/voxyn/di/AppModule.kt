@@ -196,13 +196,14 @@ val appModule = module {
     single { AppLaunchResolver(androidContext(), get()) }
 
     // ─── Capabilities ──────────────────────────────────────────────────────────
+    single { com.voxyn.vision.ScreenVisionAnalyzer(get()) }
     single { SystemCapability(androidContext()) }
     single { AppCapability(androidContext(), get()) }
     single { CommunicationCapability(androidContext(), get(), get()) }
     single { MediaCapability(androidContext()) }
     single { ClockCapability(androidContext()) }
     single { NavigationCapability(androidContext(), get()) }
-    single { AccessibilityCapability(androidContext()) }
+    single { AccessibilityCapability(androidContext(), get()) }
     single { ModeCapability(get()) }
     single { CameraCapability(androidContext()) }
     single {
@@ -227,7 +228,8 @@ val appModule = module {
                     add(get<com.voxyn.ai.AiProvider>())
                 }
                 providers.takeIf { it.isNotEmpty() }?.let { com.voxyn.ai.ProviderFallbackChain(it) }
-            }
+            },
+            islandSurfaceStore = get()
         )
     }
     single { com.voxyn.execution.capabilities.PilotCapability(get()) }
@@ -277,7 +279,8 @@ val appModule = module {
             todoRepository = get(),
             activityRepository = get(),
             weatherProvider = get(),
-            newsProvider = get()
+            newsProvider = get(),
+            pilotAgent = get()
         )
     }
 
@@ -293,7 +296,8 @@ val appModule = module {
             enrollmentManager = get(),
             secureKeyStore = get(),
             memoryRepository = get(),
-            learnedCommandStore = get()
+            learnedCommandStore = get(),
+            screenVisionAnalyzer = get()
         )
     }
 }

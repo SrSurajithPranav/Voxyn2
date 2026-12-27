@@ -10,7 +10,8 @@ import com.voxyn.perception.VoxynAccessibilityService
 import com.voxyn.utils.VoxynLogger
 
 class AccessibilityCapability(
-    private val context: Context
+    private val context: Context,
+    private val screenVisionAnalyzer: com.voxyn.vision.ScreenVisionAnalyzer? = null
 ) : Capability {
 
     override val id: String = "accessibility"
@@ -30,7 +31,8 @@ class AccessibilityCapability(
         "CLICK_ELEMENT",
         "INPUT_TEXT",
         "TYPE_AND_SEND",
-        "READ_SCREEN"
+        "READ_SCREEN",
+        "ANALYZE_SCREEN"
     )
 
     override val riskLevel: CapabilityRisk = CapabilityRisk.LOW
@@ -138,6 +140,17 @@ class AccessibilityCapability(
                         PhaseResult.Success("On screen: $text")
                     } else {
                         PhaseResult.Failure("No readable text found on screen")
+                    }
+                }
+                "ANALYZE_SCREEN" -> {
+                    val prompt = step.params["query"] ?: "Describe what is currently on the screen."
+                    val analyzed = screenVisionAnalyzer?.analyzeCurrentScreen(prompt, service)
+                    if (analyzed != null) {
+                        PhaseResult.Success(analyzed.answer)
+                    } else {
+                        val text = service.currentScreenText()
+                        if (!text.isNullOrBlank()) PhaseResult.Success("On screen: $text")
+                        else PhaseResult.Failure("Could not analyze screen content right now")
                     }
                 }
                 "REMEMBER_THIS" -> {
