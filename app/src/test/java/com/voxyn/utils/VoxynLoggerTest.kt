@@ -66,4 +66,11 @@ class VoxynLoggerTest {
             assertEquals(expectedRedacted, VoxynLogger.formatForLogcat(raw, isDebug = false))
         }
     }
+
+    @Test
+    fun `VoxynLogger regexes compile cleanly under strict Android ICU rules`() {
+        val sample = """Intent: OPEN (1.0) params={app=YouTube} [NORM] "foo" -> "bar""""
+        val redacted = VoxynLogger.formatForLogcat(sample, isDebug = false)
+        assertTrue(redacted.contains("params={[REDACTED]}"))
+    }
 }

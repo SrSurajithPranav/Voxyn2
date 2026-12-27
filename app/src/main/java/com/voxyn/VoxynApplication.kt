@@ -24,8 +24,8 @@ class VoxynApplication : Application() {
     override fun onCreate() {
         super.onCreate()
 
-        VoxynLogger.configure(isDebugBuild = BuildConfig.DEBUG, context = this)
         installCrashHandler()
+        VoxynLogger.configure(isDebugBuild = BuildConfig.DEBUG, context = this)
 
         startKoin {
             androidContext(this@VoxynApplication)

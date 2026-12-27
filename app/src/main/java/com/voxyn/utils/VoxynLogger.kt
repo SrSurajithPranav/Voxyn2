@@ -47,12 +47,12 @@ object VoxynLogger {
     private val TRANSCRIPT_ASSIGN_REGEX = Regex(
         """(?i)(\b(?:transcript|utterance|command|heard|spoken|speech|self-echo\s+transcript|ignored\s+utterance|general\s+query|processing|starting\s+pipeline\s+for|conversational\s+response|explicit\s+memory\s+saved)\b[^"\n]*)"[^"]*""""
     )
-    private val NORM_REGEX = Regex("""\[NORM]\s*"[^"]*"\s*→\s*"[^"]*"""")
-    private val REQUEST_REGEX = Regex("""(\[REQUEST]\s*)"[^"]*"""")
-    private val AI_QUERY_REGEX = Regex("""(\[AI]\s*General query:\s*)"[^"]*"""")
+    private val NORM_REGEX = Regex("""\[NORM\]\s*"[^"]*"\s*→\s*"[^"]*"""")
+    private val REQUEST_REGEX = Regex("""(\[REQUEST\]\s*)"[^"]*"""")
+    private val AI_QUERY_REGEX = Regex("""(\[AI\]\s*General query:\s*)"[^"]*"""")
     private val INTENT_NO_MATCH_REGEX = Regex("""(?i)(No intent matched:\s*)'[^']*'""")
     private val LEARNED_SHORTCUT_REGEX = Regex("""(?i)(Matched learned shortcut\s+)'[^']*'""")
-    private val INTENT_PARAMS_REGEX = Regex("""(?i)(\bparams=)\{[^}]*}""")
+    private val INTENT_PARAMS_REGEX = Regex("""(?i)(\bparams=)\{[^}]*\}""")
     private val GROUP_MSG_REGEX = Regex("""(?i)(Group messaging requested[^:]*:\s*[^—\n]+—\s*)"[^"]*"""")
     private val CONTACT_ALIAS_REGEX = Regex("""(?i)(Saved contact alias:\s*)'[^']*'\s*->\s*'[^']*'""")
     private val RECOGNIZER_TRANSCRIPT_REGEX = Regex("""(?i)(ASR:\s*(?:Vosk\s+final|transcript\s*=|Parakeet[^:]*:)\s*)"[^"]*"""")
